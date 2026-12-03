@@ -1,0 +1,355 @@
+using System.ComponentModel;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+
+namespace Cuktech.App.UI;
+
+public static class FluentGraphics
+{
+    public static Color ResolveOpaqueBackdrop(Control control)
+    {
+        Control? p = control.Parent;
+        while (p is not null)
+        {
+            if (p is FluentCard card)
+                return card.FillColor;
+            if (p.BackColor.A == 255)
+                return p.BackColor;
+            p = p.Parent;
+        }
+        return Color.FromArgb(22, 25, 32);
+    }
+
+    public static GraphicsPath CreateRoundedRect(RectangleF rect, float radius)
+    {
+        float r = Math.Min(radius, Math.Min(rect.Width, rect.Height) / 2f);
+        if (r <= 0.5f)
+        {
+            var simple = new GraphicsPath();
+            simple.AddRectangle(rect);
+            return simple;
+        }
+
+        float d = r * 2f;
+        var path = new GraphicsPath();
+        path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
+
+/// <summary>
+/// Elevated rounded card container with seamless anti-aliased rounded corners (no black corner artifacts).
+/// </summary>
+public class FluentCard : Panel
+{
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int CornerRadius { get; set; } = 10;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color FillColor { get; set; } = Color.FromArgb(31, 35, 45);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color BorderColor { get; set; } = Color.FromArgb(52, 59, 74);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color? AccentStripeColor { get; set; }
+
+    public FluentCard()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        // 1. Fill full rect with true opaque parent backdrop (e.g. Form WindowBg) so rounded corners never turn black
+        Color outerBg = FluentGraphics.ResolveOpaqueBackdrop(this);
+        using (var outerBrush = new SolidBrush(outerBg))
+            g.FillRectangle(outerBrush, ClientRectangle);
+
+        // 2. Fill rounded card interior here so transparent child labels/layouts inherit FillColor seamlessly
+        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using var path = FluentGraphics.CreateRoundedRect(rect, CornerRadius);
+        using (var fill = new SolidBrush(FillColor))
+            g.FillPath(fill, path);
+
+        if (AccentStripeColor.HasValue)
+        {
+            var oldClip = g.Clip;
+            g.SetClip(path);
+            using var stripeBrush = new SolidBrush(AccentStripeColor.Value);
+            g.FillRectangle(stripeBrush, 0, 0, 3.5f, Height);
+            g.Clip = oldClip;
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using var path = FluentGraphics.CreateRoundedRect(rect, CornerRadius);
+        using (var pen = new Pen(BorderColor, 1f))
+            g.DrawPath(pen, path);
+
+        base.OnPaint(e);
+    }
+}
+
+/// <summary>
+/// Modern Windows 11 pill toggle switch with crisp anti-aliased rendering against true opaque parent backdrop.
+/// </summary>
+public sealed class FluentToggleSwitch : Control
+{
+    private bool _checked;
+    private bool _hovered;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Checked
+    {
+        get => _checked;
+        set
+        {
+            if (_checked == value) return;
+            _checked = value;
+            Invalidate();
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color OnColor { get; set; } = Color.FromArgb(16, 185, 129);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color OffColor { get; set; } = Color.FromArgb(62, 70, 88);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color ThumbColor { get; set; } = Color.White;
+
+    public event EventHandler? ToggledByUser;
+
+    public FluentToggleSwitch()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Size = new Size(38, 20);
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnClick(EventArgs e)
+    {
+        if (!Enabled) return;
+        _checked = !_checked;
+        Invalidate();
+        ToggledByUser?.Invoke(this, EventArgs.Empty);
+        base.OnClick(e);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        using var b = new SolidBrush(FluentGraphics.ResolveOpaqueBackdrop(this));
+        e.Graphics.FillRectangle(b, ClientRectangle);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        var trackRect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
+        float radius = trackRect.Height / 2f;
+
+        Color trackColor = _checked ? OnColor : OffColor;
+        if (!Enabled)
+            trackColor = Color.FromArgb(110, trackColor);
+        else if (_hovered)
+            trackColor = ControlPaint.Light(trackColor, 0.12f);
+
+        using (var path = FluentGraphics.CreateRoundedRect(trackRect, radius))
+        using (var brush = new SolidBrush(trackColor))
+            g.FillPath(brush, path);
+
+        float pad = Math.Max(2.5f, trackRect.Height * 0.16f);
+        float thumbDia = trackRect.Height - pad * 2f;
+        float thumbX = _checked ? (trackRect.Right - pad - thumbDia) : (trackRect.Left + pad);
+        float thumbY = trackRect.Top + pad;
+
+        Color thumb = Enabled ? ThumbColor : Color.FromArgb(180, ThumbColor);
+        using (var tb = new SolidBrush(thumb))
+            g.FillEllipse(tb, thumbX, thumbY, thumbDia, thumbDia);
+    }
+}
+
+/// <summary>
+/// Sleek rounded pill button with hover and selected highlight states and seamless opaque corner blending.
+/// </summary>
+public sealed class FluentPillButton : Control
+{
+    private bool _hovered;
+    private bool _pressed;
+    private bool _selected;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int CornerRadius { get; set; } = 7;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color NormalBg { get; set; } = Color.FromArgb(31, 35, 45);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color HoverBg { get; set; } = Color.FromArgb(44, 50, 64);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color SelectedBg { get; set; } = Color.FromArgb(37, 99, 235);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color BorderColor { get; set; } = Color.FromArgb(52, 59, 74);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color SelectedBorderColor { get; set; } = Color.Transparent;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color NormalForeColor { get; set; } = Color.FromArgb(241, 245, 249);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color SelectedForeColor { get; set; } = Color.White;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Selected
+    {
+        get => _selected;
+        set
+        {
+            if (_selected == value) return;
+            _selected = value;
+            Invalidate();
+        }
+    }
+
+    public FluentPillButton()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        Size = new Size(80, 28);
+    }
+
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hovered = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        using var b = new SolidBrush(FluentGraphics.ResolveOpaqueBackdrop(this));
+        e.Graphics.FillRectangle(b, ClientRectangle);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        Color bg = _selected ? SelectedBg : (_hovered ? HoverBg : NormalBg);
+        if (_pressed && Enabled)
+            bg = ControlPaint.Dark(bg, 0.08f);
+        if (!Enabled)
+            bg = Color.FromArgb(140, NormalBg);
+
+        Color border = _selected
+            ? (SelectedBorderColor == Color.Transparent ? SelectedBg : SelectedBorderColor)
+            : BorderColor;
+
+        using (var path = FluentGraphics.CreateRoundedRect(rect, CornerRadius))
+        {
+            using (var br = new SolidBrush(bg))
+                g.FillPath(br, path);
+            if (border.A > 0)
+            {
+                using var pen = new Pen(Enabled ? border : Color.FromArgb(90, border), 1f);
+                g.DrawPath(pen, path);
+            }
+        }
+
+        Color fg = _selected ? SelectedForeColor : NormalForeColor;
+        if (!Enabled) fg = Color.FromArgb(120, fg);
+
+        using var textBrush = new SolidBrush(fg);
+        using var sf = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        g.DrawString(Text, Font, textBrush, rect, sf);
+    }
+}
+
+/// <summary>
+/// Compact rounded status pill badge (e.g., "PD 15W", "PPS 33W", "待機", "已斷電").
+/// </summary>
+public sealed class FluentBadge : Control
+{
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color PillBgColor { get; set; } = Color.FromArgb(36, 56, 189, 248);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color PillTextColor { get; set; } = Color.FromArgb(56, 189, 248);
+
+    public FluentBadge()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Font = new Font("Segoe UI Semibold", 7.6f, FontStyle.Bold);
+        Size = new Size(54, 20);
+    }
+
+    public void SetBadge(string text, Color textColor, Color bgColor)
+    {
+        if (string.Equals(Text, text, StringComparison.Ordinal) &&
+            PillTextColor == textColor &&
+            PillBgColor == bgColor)
+        {
+            return;
+        }
+        Text = text;
+        PillTextColor = textColor;
+        PillBgColor = bgColor;
+        ResizeToFit();
+        Invalidate();
+    }
+
+    private void ResizeToFit()
+    {
+        var measured = TextRenderer.MeasureText(Text, Font, new Size(200, 30), TextFormatFlags.NoPadding);
+        int w = Math.Max(34, measured.Width + 14);
+        int h = Math.Max(19, measured.Height + 6);
+        if (Width != w || Height != h)
+            Size = new Size(w, h);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        using var b = new SolidBrush(FluentGraphics.ResolveOpaqueBackdrop(this));
+        e.Graphics.FillRectangle(b, ClientRectangle);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (var path = FluentGraphics.CreateRoundedRect(rect, rect.Height / 2f))
+        using (var br = new SolidBrush(PillBgColor))
+            g.FillPath(br, path);
+
+        using var tb = new SolidBrush(PillTextColor);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        g.DrawString(Text, Font, tb, rect, sf);
+    }
+}

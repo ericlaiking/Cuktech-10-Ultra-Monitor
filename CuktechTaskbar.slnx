@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Cuktech.Core/Cuktech.Core.csproj" />
+    <Project Path="src/Cuktech.App/Cuktech.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Cuktech.Core.Tests/Cuktech.Core.Tests.csproj" />
+  </Folder>
+</Solution>
