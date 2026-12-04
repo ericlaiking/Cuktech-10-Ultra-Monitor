@@ -1,0 +1,168 @@
+using Cuktech.Core.Config;
+using Cuktech.Core.Device;
+
+namespace Cuktech.App.UI;
+
+/// <summary>
+/// Centralized bilingual (Traditional Chinese / English) string provider for instant global UI switching.
+/// </summary>
+public static class AppStrings
+{
+    public static bool IsEnglish(UiLanguage lang) => lang == UiLanguage.English;
+
+    private static string T(UiLanguage lang, string zh, string en) => lang == UiLanguage.English ? en : zh;
+
+    // App / Single Instance
+    public static string AlreadyRunningTitle(UiLanguage l) => T(l, "已在執行中", "Already Running");
+    public static string AlreadyRunningBody(UiLanguage l) => T(l,
+        "CUKTECH 10 Ultra 監控程式已在背景執行中（請查看系統匣或工作列看板）。",
+        "CUKTECH 10 Ultra Monitor is already running in the background (check the system tray or taskbar).");
+
+    // Connection status
+    public static string Preparing(UiLanguage l) => T(l, "準備中…", "Initializing…");
+    public static string NotConfigured(UiLanguage l) => T(l, "尚未設定 MAC 與 Token", "MAC & Token not configured");
+    public static string Connecting(UiLanguage l) => T(l, "連線中…", "Connecting…");
+    public static string ConnectingDetail(UiLanguage l) => T(l, "正在掃描並連線至 CUKTECH 10 Ultra…", "Scanning & connecting to CUKTECH 10 Ultra…");
+    public static string Reconnecting(UiLanguage l) => T(l, "重連中…", "Reconnecting…");
+    public static string ConnectionLost(UiLanguage l) => T(l, "藍牙連線已中斷，準備重連…", "BLE disconnected, reconnecting…");
+    public static string ReconnectingIn(UiLanguage l, int sec) => T(l, $"{sec} 秒後重連…", $"Retrying in {sec}s…");
+    public static string Connected(UiLanguage l) => T(l, "已連線", "Connected");
+    public static string Disconnected(UiLanguage l) => T(l, "未連線", "Offline");
+    public static string NotConnectedErr(UiLanguage l) => T(l, "尚未連線至充電器。", "Not connected to charger.");
+    public static string CommandFailed(UiLanguage l, string detail) => T(l, $"指令失敗：{detail}", $"Command failed: {detail}");
+
+    // Taskbar Overlay
+    public static string ClickToSetup(UiLanguage l) => T(l, "點擊設定", "Setup");
+    public static string ClickToReconnect(UiLanguage l) => T(l, "點擊重連", "Reconnect");
+
+    // Tray Menu
+    public static string TrayTooltipTitle(UiLanguage l) => T(l, "CUKTECH 10 Ultra 監控", "CUKTECH 10 Ultra Monitor");
+    public static string MenuOpenDashboard(UiLanguage l) => T(l, "開啟即時儀表板", "Open Dashboard");
+    public static string MenuSettings(UiLanguage l) => T(l, "設定與配對…", "Settings & Pairing…");
+    public static string MenuDisplayMode(UiLanguage l) => T(l, "工作列顯示模式", "Taskbar Layout");
+    public static string MenuModeC(UiLanguage l) => T(l, "動態展開（推薦）", "Dynamic Compact (Default)");
+    public static string MenuModeB(UiLanguage l) => T(l, "固定四口雙行", "Fixed 4-Port Grid");
+    public static string MenuModeA(UiLanguage l) => T(l, "精簡瓦數條", "Compact Power Bar");
+    public static string MenuTheme(UiLanguage l) => T(l, "外觀主題", "Theme");
+    public static string MenuLanguage(UiLanguage l) => T(l, "介面語言 (Language)", "Language (介面語言)");
+    public static string MenuShowOverlay(UiLanguage l) => T(l, "顯示工作列看板", "Show Taskbar Widget");
+    public static string MenuReconnect(UiLanguage l) => T(l, "立即重新連線", "Reconnect Now");
+    public static string MenuExit(UiLanguage l) => T(l, "結束", "Exit");
+
+    // Themes
+    public static string ThemeModeShort(UiLanguage l, AppThemeMode mode) => mode switch
+    {
+        AppThemeMode.System => T(l, "跟隨系統", "Auto"),
+        AppThemeMode.Dark => T(l, "深色", "Dark"),
+        AppThemeMode.Light => T(l, "淺色", "Light"),
+        _ => T(l, "跟隨系統", "Auto")
+    };
+
+    // Flyout Dashboard
+    public static string TipSwitchTheme(UiLanguage l) => T(l, "切換主題（自動 / 深色 / 淺色）", "Cycle Theme (Auto / Dark / Light)");
+    public static string TipRefresh(UiLanguage l) => T(l, "立即刷新", "Refresh Now");
+    public static string TipPin(UiLanguage l) => T(l, "釘選視窗", "Pin Window");
+    public static string TipSettings(UiLanguage l) => T(l, "設定", "Settings");
+    public static string ActivePortsSummary(UiLanguage l, int activeCount, SceneMode mode)
+        => T(l, $"{activeCount} 口輸出中 · {SceneModeLabel(l, mode)}", $"{activeCount} active · {SceneModeLabel(l, mode)}");
+    public static string WaitingBle(UiLanguage l) => T(l, "等待藍牙連線", "Waiting for BLE");
+    public static string SparklinePlaceholder(UiLanguage l) => T(l, "即時功率曲線", "Live Power");
+    public static string PortIdle(UiLanguage l) => T(l, "待機", "Idle");
+    public static string PortOff(UiLanguage l) => T(l, "已斷電", "OFF");
+    public static string PortActive(UiLanguage l) => T(l, "輸出中", "Active");
+    public static string SceneModeTitle(UiLanguage l) => T(l, "功率分配模式", "Power Allocation Mode");
+    public static string ScreenTimeoutLbl(UiLanguage l) => T(l, "螢幕熄屏", "Screen Off");
+    public static string UsbATrickleLbl(UiLanguage l) => T(l, "USB-A 小電流", "USB-A Trickle");
+    public static string IdleScreenOffLbl(UiLanguage l) => T(l, "空閒熄屏", "Idle Auto-Off");
+    public static string DirLockLbl(UiLanguage l) => T(l, "方向鎖定", "Rotation Lock");
+    public static string ReconnectBtn(UiLanguage l) => T(l, "重新連線", "Reconnect");
+
+    public static string SceneModeLabel(UiLanguage l, SceneMode mode) => mode switch
+    {
+        SceneMode.AiSmart => T(l, "AI智能", "AI Smart"),
+        SceneMode.DigitalEco => T(l, "數碼生態", "Eco"),
+        SceneMode.TurboSingle => T(l, "極速單充", "Turbo"),
+        SceneMode.Balanced => T(l, "均衡輸出", "Balanced"),
+        _ => $"Mode {(int)mode}"
+    };
+
+    public static string ScreenTimeoutLabel(UiLanguage l, ScreenTimeout timeout) => timeout switch
+    {
+        ScreenTimeout.Min1 => T(l, "1 分鐘", "1 min"),
+        ScreenTimeout.Min5 => T(l, "5 分鐘", "5 min"),
+        ScreenTimeout.Min10 => T(l, "10 分鐘", "10 min"),
+        ScreenTimeout.Min30 => T(l, "30 分鐘", "30 min"),
+        ScreenTimeout.AlwaysOn => T(l, "常亮", "Always On"),
+        _ => $"{(int)timeout}"
+    };
+
+    public static string TimerCancel(UiLanguage l) => T(l, "取消定時", "Cancel Timer");
+    public static string TimerOffIn(UiLanguage l, int mins) => T(l, $"{mins} 分鐘後關閉", $"Off in {mins} min");
+
+    // Settings Dialog
+    public static string SettingsTitle(UiLanguage l) => T(l, "CUKTECH 10 Ultra 設定", "CUKTECH 10 Ultra Settings");
+    public static string TabConnection(UiLanguage l) => T(l, "藍牙配對與 Token", "BLE & Token");
+    public static string TabAppearance(UiLanguage l) => T(l, "外觀與工作列", "Appearance & Taskbar");
+
+    public static string SecCredentials(UiLanguage l) => T(l, "裝置連線憑證", "Device Credentials");
+    public static string LblMac(UiLanguage l) => T(l, "裝置 MAC", "Device MAC");
+    public static string LblBleAddr(UiLanguage l) => T(l, "BLE 位址", "BLE Address");
+    public static string PhAutoFill(UiLanguage l) => T(l, "選填，自動填入", "Optional, auto-filled");
+    public static string LblToken(UiLanguage l) => T(l, "24 位 Token", "24-Hex Token");
+    public static string PhToken(UiLanguage l) => T(l, "請輸入 24 位 StandardAuth Token（非 BeaconKey）", "24-char hex StandardAuth Token (not BeaconKey)");
+    public static string LblShowPlain(UiLanguage l) => T(l, "顯示", "Show");
+    public static string HintOffline(UiLanguage l) => T(l, "設定儲存後完全本地離線直連，不需米家 App。", "Runs 100% offline over local BLE once saved.");
+
+    public static string SecQrAuth(UiLanguage l) => T(l, "小米掃碼自動取得 Token", "Fetch Token via Xiaomi QR");
+    public static string ChkAllDevices(UiLanguage l) => T(l, "全部裝置", "All Devices");
+    public static string BtnGenQr(UiLanguage l) => T(l, "取得登入 QR Code", "Generate QR Code");
+    public static string BtnCopyUrl(UiLanguage l) => T(l, "複製連結", "Copy Link");
+    public static string QrInitialTip(UiLanguage l) => T(l, "點擊產生 QR Code，用米家 App 掃描確認後即可自動帶出 MAC 與 Token。", "Generate a QR code and approve in Mi Home App to fetch MAC & Token.");
+    public static string QrCopiedTip(UiLanguage l) => T(l, "已複製登入連結，可直接貼到手機瀏覽器開啟確認。", "Login URL copied. Open it on your phone to confirm.");
+    public static string QrRequesting(UiLanguage l) => T(l, "正在取得小米登入 QR Code…", "Requesting Xiaomi QR code…");
+    public static string QrWaitingScan(UiLanguage l) => T(l, "請使用米家 App 掃描左側 QR Code 並確認登入…", "Scan the QR code with Mi Home App and approve login…");
+    public static string QrQuerying(UiLanguage l) => T(l, "登入成功，正在查詢設備與 Token…", "Signed in! Fetching device list & tokens…");
+    public static string QrNotFound(UiLanguage l) => T(l, "未找到酷态科 10 Ultra，請確認區域或勾選「全部裝置」。", "No CUKTECH 10 Ultra found. Check region or enable 'All Devices'.");
+    public static string QrFoundCount(UiLanguage l, int n) => T(l, $"找到 {n} 台裝置，請點「套用選取裝置」。", $"Found {n} device(s). Click 'Apply Selected'.");
+    public static string QrApplied(UiLanguage l, string name, string mac) => T(l, $"已套用 {name} ({mac})，點擊「儲存並套用」即可連線。", $"Applied {name} ({mac}). Click Save & Apply to connect.");
+    public static string QrCanceled(UiLanguage l) => T(l, "已取消掃碼流程。", "QR login canceled.");
+    public static string QrFailed(UiLanguage l, string err) => T(l, $"取得失敗：{err}", $"Failed: {err}");
+    public static string BtnApplyDevice(UiLanguage l) => T(l, "套用選取裝置", "Apply Selected");
+    public static string ColName(UiLanguage l) => T(l, "名稱", "Name");
+    public static string ColMac(UiLanguage l) => "MAC";
+    public static string ColToken(UiLanguage l) => T(l, "Token (24位)", "Token (24-hex)");
+
+    public static string SecBleScan(UiLanguage l) => T(l, "本地藍牙掃描（雙擊帶入 MAC）", "Local BLE Scan (Double-click to fill)");
+    public static string BtnBleScan(UiLanguage l) => T(l, "掃描附近充電器 (6 秒)", "Scan Nearby Chargers (6s)");
+    public static string BtnBleScanning(UiLanguage l) => T(l, "掃描中 (6 秒)…", "Scanning (6s)…");
+    public static string ColMatch(UiLanguage l) => T(l, "匹配", "Match");
+    public static string ColBleAddr(UiLanguage l) => T(l, "BLE 位址", "BLE Address");
+    public static string BleNoneFound(UiLanguage l) => T(l, "未掃描到 0xFE95 裝置（可能正被米家 App 佔用）", "No 0xFE95 device found (ensure Mi Home is closed)");
+    public static string BleScanErrorTitle(UiLanguage l) => T(l, "掃描失敗", "Scan Error");
+
+    public static string SecLookAndLang(UiLanguage l) => T(l, "外觀與語言（即時預覽）", "Appearance & Language (Live Preview)");
+    public static string LblLanguage(UiLanguage l) => T(l, "介面語言", "Language");
+    public static string LblAppTheme(UiLanguage l) => T(l, "視窗主題", "App Theme");
+    public static string LblTaskbarTheme(UiLanguage l) => T(l, "工作列色系", "Taskbar Theme");
+
+    public static string SecTaskbarLayout(UiLanguage l) => T(l, "工作列看板配置", "Taskbar Widget Layout");
+    public static string LblDisplayMode(UiLanguage l) => T(l, "顯示模式", "Layout Mode");
+    public static string ModeCShort(UiLanguage l) => T(l, "動態展開", "Dynamic");
+    public static string ModeBShort(UiLanguage l) => T(l, "固定四口", "4-Port Grid");
+    public static string ModeAShort(UiLanguage l) => T(l, "精簡瓦數", "Power Bar");
+    public static string LblAnchor(UiLanguage l) => T(l, "停靠位置", "Anchor");
+    public static string AnchorTrayLeft(UiLanguage l) => T(l, "系統匣左側", "Left of Tray");
+    public static string AnchorTaskbarLeft(UiLanguage l) => T(l, "工作列左側", "Left of Taskbar");
+    public static string LblOffsetX(UiLanguage l) => T(l, "水平偏移 (px)", "Offset X (px)");
+    public static string LblPollSec(UiLanguage l) => T(l, "輪詢週期 (秒)", "Poll Interval (s)");
+    public static string HintDragAndPoll(UiLanguage l) => T(l, "按住 Alt + 拖曳看板可微調位置；輪詢設 0 為純推送。", "Alt + Drag widget to adjust offset; set Poll = 0 for push-only.");
+
+    public static string SecGeneral(UiLanguage l) => T(l, "一般選項", "General");
+    public static string ToggleShowOverlay(UiLanguage l) => T(l, "顯示工作列即時看板", "Show taskbar real-time widget");
+    public static string ToggleHideFullscreen(UiLanguage l) => T(l, "全螢幕應用程式時自動隱藏", "Auto-hide during fullscreen apps");
+    public static string ToggleAutoStart(UiLanguage l) => T(l, "Windows 開機自動啟動", "Start automatically with Windows");
+
+    public static string BtnSave(UiLanguage l) => T(l, "儲存並套用", "Save & Apply");
+    public static string BtnCancel(UiLanguage l) => T(l, "取消", "Cancel");
+    public static string InvalidTokenTitle(UiLanguage l) => T(l, "Token 格式錯誤", "Invalid Token");
+}

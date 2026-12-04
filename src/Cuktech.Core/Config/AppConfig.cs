@@ -23,18 +23,15 @@ public enum AppThemeMode
     Light = 2
 }
 
-public enum AccentPreset
+public enum UiLanguage
 {
-    Cyan = 0,
-    Blue = 1,
-    Emerald = 2,
-    Violet = 3,
-    Amber = 4
+    TraditionalChinese = 0,
+    English = 1
 }
 
 /// <summary>
-/// Compatible with ~/.cuktech-ultra/config.json from the Python project,
-/// extended with taskbar overlay UI preferences.
+/// Compatible with ~/.cuktech-ultra/config.json from the reference project,
+/// extended with Windows taskbar overlay &amp; appearance preferences.
 /// </summary>
 public sealed class AppConfig
 {
@@ -74,9 +71,6 @@ public sealed class AppConfig
     [JsonPropertyName("poll_interval_seconds")]
     public int PollIntervalSeconds { get; set; } = 3;
 
-    [JsonPropertyName("mock_mode")]
-    public bool MockMode { get; set; }
-
     [JsonPropertyName("show_taskbar_overlay")]
     public bool ShowTaskbarOverlay { get; set; } = true;
 
@@ -86,8 +80,8 @@ public sealed class AppConfig
     [JsonPropertyName("taskbar_theme_mode")]
     public AppThemeMode TaskbarThemeMode { get; set; } = AppThemeMode.System;
 
-    [JsonPropertyName("accent_preset")]
-    public AccentPreset AccentPreset { get; set; } = AccentPreset.Cyan;
+    [JsonPropertyName("language")]
+    public UiLanguage Language { get; set; } = UiLanguage.TraditionalChinese;
 
     [JsonIgnore]
     public bool HasCredentials => !string.IsNullOrWhiteSpace(Token) &&

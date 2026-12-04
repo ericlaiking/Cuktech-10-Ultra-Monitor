@@ -159,20 +159,20 @@ public sealed class FlyoutDashboardForm : Form
             BackColor = Color.Transparent
         };
 
-        _themeBtn = CreateIconPill("◐", "切換主題（自動 / 深色 / 淺色）");
+        _themeBtn = CreateIconPill("◐");
         _themeBtn.Click += (_, _) => CycleTheme();
 
-        _refreshBtn = CreateIconPill("↻", "立即刷新狀態");
+        _refreshBtn = CreateIconPill("↻");
         _refreshBtn.Click += async (_, _) => await _manager.RefreshNowAsync();
 
-        _pinBtn = CreateIconPill("📌", "釘選視窗（點擊外部不自動關閉）");
+        _pinBtn = CreateIconPill("📌");
         _pinBtn.Click += (_, _) =>
         {
             _pinned = !_pinned;
             _pinBtn.Selected = _pinned;
         };
 
-        _settingsBtn = CreateIconPill("⚙", "設定 / 小米掃碼取 Token");
+        _settingsBtn = CreateIconPill("⚙");
         _settingsBtn.Click += (_, _) => { Hide(); _openSettings(); };
 
         actionFlow.Controls.AddRange([_themeBtn, _refreshBtn, _pinBtn, _settingsBtn]);
@@ -358,20 +358,7 @@ public sealed class FlyoutDashboardForm : Form
 
         // Cell (0,0): Screen Timeout modern pill dropdown
         _screenTimeoutMenu = new ContextMenuStrip();
-        (string Label, ScreenTimeout Val)[] timeoutItems =
-        [
-            ("1 分鐘", ScreenTimeout.Min1),
-            ("5 分鐘", ScreenTimeout.Min5),
-            ("10 分鐘", ScreenTimeout.Min10),
-            ("30 分鐘", ScreenTimeout.Min30),
-            ("常亮", ScreenTimeout.AlwaysOn)
-        ];
-        foreach (var (lbl, val) in timeoutItems)
-        {
-            var mi = new ToolStripMenuItem(lbl);
-            mi.Click += async (_, _) => await _manager.SetScreenTimeoutAsync(val);
-            _screenTimeoutMenu.Items.Add(mi);
-        }
+        RebuildScreenTimeoutMenu();
 
         _screenLbl = new Label
         {
@@ -495,9 +482,47 @@ public sealed class FlyoutDashboardForm : Form
         Controls.Add(_root);
         ClientSize = new Size(444, 600);
 
+        ApplyLanguage();
         ApplyTheme(_theme);
         ApplyStateToUi();
         SyncAutoHeight();
+    }
+
+    private void RebuildScreenTimeoutMenu()
+    {
+        var l = _manager.Config.Language;
+        _screenTimeoutMenu.Items.Clear();
+        ScreenTimeout[] timeouts = [ScreenTimeout.Min1, ScreenTimeout.Min5, ScreenTimeout.Min10, ScreenTimeout.Min30, ScreenTimeout.AlwaysOn];
+        foreach (var val in timeouts)
+        {
+            var mi = new ToolStripMenuItem(AppStrings.ScreenTimeoutLabel(l, val));
+            mi.Click += async (_, _) => await _manager.SetScreenTimeoutAsync(val);
+            _screenTimeoutMenu.Items.Add(mi);
+        }
+    }
+
+    private void ApplyLanguage()
+    {
+        var l = _manager.Config.Language;
+        _toolTip.SetToolTip(_themeBtn, AppStrings.TipSwitchTheme(l));
+        _toolTip.SetToolTip(_refreshBtn, AppStrings.TipRefresh(l));
+        _toolTip.SetToolTip(_pinBtn, AppStrings.TipPin(l));
+        _toolTip.SetToolTip(_settingsBtn, AppStrings.TipSettings(l));
+
+        _sceneTitle.Text = AppStrings.SceneModeTitle(l);
+        foreach (var kv in _sceneButtons)
+            kv.Value.Text = AppStrings.SceneModeLabel(l, kv.Key);
+
+        _screenLbl.Text = AppStrings.ScreenTimeoutLbl(l);
+        _usbALbl.Text = AppStrings.UsbATrickleLbl(l);
+        _idleOffLbl.Text = AppStrings.IdleScreenOffLbl(l);
+        _dirLockLbl.Text = AppStrings.DirLockLbl(l);
+        _reconnectBtn.Text = AppStrings.ReconnectBtn(l);
+        _sparkline.SetLanguage(l);
+        RebuildScreenTimeoutMenu();
+
+        foreach (var card in _portCards.Values)
+            card.SetLanguage(l);
     }
 
     private static TableLayoutPanel CreateRowPair(Control left, Control right, int leftPad = 0, int rightPad = 0)
@@ -517,9 +542,9 @@ public sealed class FlyoutDashboardForm : Form
         return row;
     }
 
-    private FluentPillButton CreateIconPill(string glyph, string tooltip)
+    private FluentPillButton CreateIconPill(string glyph)
     {
-        var btn = new FluentPillButton
+        return new FluentPillButton
         {
             Text = glyph,
             Size = new Size(31, 31),
@@ -527,8 +552,6 @@ public sealed class FlyoutDashboardForm : Form
             Font = new Font("Segoe UI Symbol", 10f),
             Margin = new Padding(4, 0, 0, 0)
         };
-        _toolTip.SetToolTip(btn, tooltip);
-        return btn;
     }
 
     private void CycleTheme()
@@ -542,16 +565,18 @@ public sealed class FlyoutDashboardForm : Form
         _onQuickThemeChanged(next);
     }
 
-    public void RefreshTheme()
+    public void RefreshThemeAndLanguage()
     {
         if (InvokeRequired)
         {
-            BeginInvoke(RefreshTheme);
+            BeginInvoke(RefreshThemeAndLanguage);
             return;
         }
         _theme = UiTheme.Create(_manager.Config, forTaskbar: false);
+        ApplyLanguage();
         ApplyTheme(_theme);
         ApplyStateToUi();
+        SyncAutoHeight();
     }
 
     private void ApplyTheme(UiTheme t)
@@ -657,7 +682,7 @@ public sealed class FlyoutDashboardForm : Form
         base.OnVisibleChanged(e);
         if (Visible)
         {
-            ApplyStateToUi();
+            ApplyStateToUi(immediateToggles: true);
             SyncAutoHeight();
         }
     }
@@ -668,11 +693,8 @@ public sealed class FlyoutDashboardForm : Form
         TaskbarHelper.ApplyWin11RoundedCorners(Handle, darkMode: !_theme.IsLight, borderColor: _theme.Border);
     }
 
-    public void ShowAnchoredAbove(Rectangle anchorRect)
+    private void PositionAbove(Rectangle anchorRect)
     {
-        RefreshTheme();
-        SyncAutoHeight();
-
         var screen = Screen.FromRectangle(anchorRect).WorkingArea;
         int x = anchorRect.Right - Width;
         int y = anchorRect.Top - Height - 8;
@@ -682,7 +704,19 @@ public sealed class FlyoutDashboardForm : Form
             y = screen.Bottom - Height - 8;
 
         Location = new Point(x, y);
+    }
+
+    public void ShowAnchoredAbove(Rectangle anchorRect)
+    {
+        if (!IsHandleCreated)
+            CreateHandle();
+
+        RefreshThemeAndLanguage();
+        PositionAbove(anchorRect);
+
         Show();
+        SyncAutoHeight();
+        PositionAbove(anchorRect);
         Activate();
     }
 
@@ -726,24 +760,17 @@ public sealed class FlyoutDashboardForm : Form
             c.ForeColor = color;
     }
 
-    private void ApplyStateToUi()
+    private void ApplyStateToUi(bool immediateToggles = false)
     {
         _suppressControlEvents = true;
         try
         {
-            if (_state.Connected && _activeError is not null)
-            {
-                // Clear transient disconnect errors once back online (keep explicit command errors until next action)
-            }
-
+            var l = _manager.Config.Language;
             string fw = string.IsNullOrWhiteSpace(_state.FirmwareRevision) ? "" : $"  ·  FW {_state.FirmwareRevision}";
-            string mockTag = _state.MockMode ? " [模擬]" : "";
-            SetTextIfChanged(_titleLabel, $"CUKTECH 10 Ultra{mockTag}");
+            SetTextIfChanged(_titleLabel, "CUKTECH 10 Ultra");
 
-            string badgeText = _state.Connected ? $"● 已連線{fw}" : $"○ {_statusMessage}";
-            Color badgeColor = _state.Connected
-                ? (_state.MockMode ? Color.FromArgb(168, 85, 247) : _theme.Success)
-                : _theme.Warning;
+            string badgeText = _state.Connected ? $"● {AppStrings.Connected(l)}{fw}" : $"○ {_statusMessage}";
+            Color badgeColor = _state.Connected ? _theme.Success : _theme.Warning;
             SetTextIfChanged(_statusBadge, badgeText);
             SetForeColorIfChanged(_statusBadge, badgeColor);
 
@@ -754,8 +781,8 @@ public sealed class FlyoutDashboardForm : Form
 
             int activeCount = _state.AllPorts.Count(p => p.IsActive);
             string metaText = _state.Connected
-                ? $"{activeCount} 口輸出中 · {ChargerCodecs.SceneModeLabel(_state.SceneMode)}"
-                : "等待藍牙連線";
+                ? AppStrings.ActivePortsSummary(l, activeCount, _state.SceneMode)
+                : AppStrings.WaitingBle(l);
             SetTextIfChanged(_totalMetaLabel, metaText);
 
             _sparkline.SetSamples(_manager.GetPowerHistory());
@@ -763,7 +790,7 @@ public sealed class FlyoutDashboardForm : Form
             foreach (var p in _state.AllPorts)
             {
                 if (_portCards.TryGetValue(p.Port, out var card))
-                    card.UpdatePort(p, _state.Connected);
+                    card.UpdatePort(p, _state.Connected, immediateToggles);
             }
 
             foreach (var kv in _sceneButtons)
@@ -772,16 +799,23 @@ public sealed class FlyoutDashboardForm : Form
                 kv.Value.Enabled = _state.Connected;
             }
 
-            SetTextIfChanged(_screenTimeoutBtn, $"{ChargerCodecs.ScreenTimeoutLabel(_state.ScreenSaveTime)} ▾");
+            SetTextIfChanged(_screenTimeoutBtn, $"{AppStrings.ScreenTimeoutLabel(l, _state.ScreenSaveTime)} ▾");
             _screenTimeoutBtn.Enabled = _state.Connected;
 
-            _usbATrickleToggle.Checked = _state.UsbAAlwaysOn;
+            if (immediateToggles)
+            {
+                _usbATrickleToggle.SetCheckedImmediate(_state.UsbAAlwaysOn);
+                _idleScreenOffToggle.SetCheckedImmediate(_state.ScreenOffWhileIdle);
+                _dirLockToggle.SetCheckedImmediate(_state.ScreenDirectionLock);
+            }
+            else
+            {
+                _usbATrickleToggle.Checked = _state.UsbAAlwaysOn;
+                _idleScreenOffToggle.Checked = _state.ScreenOffWhileIdle;
+                _dirLockToggle.Checked = _state.ScreenDirectionLock;
+            }
             _usbATrickleToggle.Enabled = _state.Connected;
-
-            _idleScreenOffToggle.Checked = _state.ScreenOffWhileIdle;
             _idleScreenOffToggle.Enabled = _state.Connected && _state.SpecV2Supported;
-
-            _dirLockToggle.Checked = _state.ScreenDirectionLock;
             _dirLockToggle.Enabled = _state.Connected && _state.SpecV2Supported;
 
             bool showFooter = !_state.Connected || !string.IsNullOrWhiteSpace(_activeError);
@@ -807,12 +841,19 @@ public sealed class FlyoutDashboardForm : Form
     private sealed class SparklinePanel : Panel
     {
         private double[] _samples = [];
-        private UiTheme _theme = UiTheme.Create(false, AccentPreset.Cyan);
+        private UiTheme _theme = UiTheme.Create(false);
+        private UiLanguage _lang = UiLanguage.TraditionalChinese;
 
         public SparklinePanel()
         {
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public void SetLanguage(UiLanguage lang)
+        {
+            _lang = lang;
+            Invalidate();
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -896,7 +937,7 @@ public sealed class FlyoutDashboardForm : Form
                 using var f = new Font("Segoe UI", 8f);
                 using var b = new SolidBrush(_theme.TextMuted);
                 using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawString("即時功率曲線", f, b, rect, sf);
+                g.DrawString(AppStrings.SparklinePlaceholder(_lang), f, b, rect, sf);
             }
 
             using (var borderPen = new Pen(_theme.BorderSubtle, 1f))
@@ -909,7 +950,8 @@ public sealed class FlyoutDashboardForm : Form
         private readonly string _portKey;
         private PortTelemetry? _lastRenderedPort;
         private bool _lastRenderedConnected;
-        private UiTheme _theme = UiTheme.Create(false, AccentPreset.Cyan);
+        private UiTheme _theme = UiTheme.Create(false);
+        private UiLanguage _lang = UiLanguage.TraditionalChinese;
 
         private readonly Label _nameLabel;
         private readonly FluentBadge _protoBadge;
@@ -1026,21 +1068,7 @@ public sealed class FlyoutDashboardForm : Form
             };
 
             _timerMenu = new ContextMenuStrip();
-            (string Label, int Mins)[] timerChoices =
-            [
-                ("取消定時", 0),
-                ("30 分鐘後關閉", 30),
-                ("60 分鐘後關閉", 60),
-                ("120 分鐘後關閉", 120),
-                ("180 分鐘後關閉", 180),
-                ("240 分鐘後關閉", 240)
-            ];
-            foreach (var (lbl, mins) in timerChoices)
-            {
-                var item = new ToolStripMenuItem(lbl);
-                item.Click += (_, _) => TimerSelected?.Invoke(_portKey, mins);
-                _timerMenu.Items.Add(item);
-            }
+            RebuildTimerMenu();
 
             _timerBtn = new FluentPillButton
             {
@@ -1059,6 +1087,26 @@ public sealed class FlyoutDashboardForm : Form
             grid.Controls.Add(_powerLabel, 0, 1);
             grid.Controls.Add(bottomRow, 0, 2);
             Controls.Add(grid);
+        }
+
+        public void SetLanguage(UiLanguage lang)
+        {
+            _lang = lang;
+            _lastRenderedPort = null;
+            RebuildTimerMenu();
+        }
+
+        private void RebuildTimerMenu()
+        {
+            _timerMenu.Items.Clear();
+            int[] minutesList = [0, 30, 60, 120, 180, 240];
+            foreach (int mins in minutesList)
+            {
+                string lbl = mins == 0 ? AppStrings.TimerCancel(_lang) : AppStrings.TimerOffIn(_lang, mins);
+                var item = new ToolStripMenuItem(lbl);
+                item.Click += (_, _) => TimerSelected?.Invoke(_portKey, mins);
+                _timerMenu.Items.Add(item);
+            }
         }
 
         public void ApplyTheme(UiTheme t)
@@ -1080,16 +1128,19 @@ public sealed class FlyoutDashboardForm : Form
             Invalidate(true);
         }
 
-        public void UpdatePort(PortTelemetry port, bool connected)
+        public void UpdatePort(PortTelemetry port, bool connected, bool immediateToggle = false)
         {
-            if (_lastRenderedPort == port && _lastRenderedConnected == connected)
+            if (!immediateToggle && _lastRenderedPort == port && _lastRenderedConnected == connected)
                 return;
 
             _lastRenderedPort = port;
             _lastRenderedConnected = connected;
 
             _powerSwitch.Enabled = connected;
-            _powerSwitch.Checked = port.Enabled;
+            if (immediateToggle)
+                _powerSwitch.SetCheckedImmediate(port.Enabled);
+            else
+                _powerSwitch.Checked = port.Enabled;
             _timerBtn.Enabled = connected;
 
             Color nextBorder;
@@ -1098,7 +1149,7 @@ public sealed class FlyoutDashboardForm : Form
 
             if (!port.Enabled)
             {
-                _protoBadge.SetBadge("已斷電", _theme.Danger, _theme.DangerSoftBg);
+                _protoBadge.SetBadge(AppStrings.PortOff(_lang), _theme.Danger, _theme.DangerSoftBg);
                 nextBorder = Color.FromArgb(120, _theme.Danger);
                 nextStripe = _theme.Danger;
                 nextPowerColor = _theme.TextMuted;
@@ -1115,7 +1166,7 @@ public sealed class FlyoutDashboardForm : Form
             {
                 string badgeText = port.ProtocolName != "NONE"
                     ? (port.ProtocolPowerW > 0 ? $"{port.ProtocolName} {port.ProtocolPowerW}W" : port.ProtocolName)
-                    : "輸出中";
+                    : AppStrings.PortActive(_lang);
                 Color acc = port.PowerW > 0.05 ? _theme.GetPowerColor(port.PowerW) : _theme.Accent;
                 _protoBadge.SetBadge(badgeText, acc, Color.FromArgb(_theme.IsLight ? 26 : 36, acc));
                 nextBorder = Color.FromArgb(_theme.IsLight ? 110 : 120, acc);
@@ -1124,7 +1175,7 @@ public sealed class FlyoutDashboardForm : Form
             }
             else
             {
-                _protoBadge.SetBadge("待機", _theme.TextMuted, _theme.SurfaceAltBg);
+                _protoBadge.SetBadge(AppStrings.PortIdle(_lang), _theme.TextMuted, _theme.SurfaceAltBg);
                 nextBorder = _theme.Border;
                 nextStripe = null;
                 nextPowerColor = _theme.TextMuted;

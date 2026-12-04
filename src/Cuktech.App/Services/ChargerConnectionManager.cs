@@ -1,4 +1,5 @@
 using Cuktech.App.Ble;
+using Cuktech.App.UI;
 using Cuktech.Core.Client;
 using Cuktech.Core.Config;
 using Cuktech.Core.Device;
@@ -31,7 +32,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
 
     public AppConfig Config { get; private set; }
     public ConnectionPhase Phase { get; private set; } = ConnectionPhase.Disconnected;
-    public string StatusMessage { get; private set; } = "準備中…";
+    public string StatusMessage { get; private set; }
     public ChargerStateSnapshot LatestState { get; private set; } = new ChargerState().Snapshot();
 
     public event Action<ChargerStateSnapshot>? StateUpdated;
@@ -41,6 +42,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
     public ChargerConnectionManager(AppConfig config)
     {
         Config = config;
+        StatusMessage = AppStrings.Preparing(config.Language);
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
@@ -52,10 +54,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
         }
     }
 
-    public void Start()
-    {
-        RestartLoop();
-    }
+    public void Start() => RestartLoop();
 
     public void UpdateConfig(AppConfig newConfig, bool save = true)
     {
@@ -64,9 +63,22 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
         RestartLoop();
     }
 
-    public void ReconnectNow()
+    public void ReconnectNow() => RestartLoop();
+
+    public void RefreshLocalizedStatus()
     {
-        RestartLoop();
+        var l = Config.Language;
+        string msg = Phase switch
+        {
+            ConnectionPhase.NotConfigured => AppStrings.NotConfigured(l),
+            ConnectionPhase.Connecting => AppStrings.ConnectingDetail(l),
+            ConnectionPhase.Connected => string.IsNullOrWhiteSpace(LatestState.FirmwareRevision)
+                ? AppStrings.Connected(l)
+                : $"{AppStrings.Connected(l)} · FW {LatestState.FirmwareRevision}",
+            ConnectionPhase.Reconnecting => AppStrings.ConnectionLost(l),
+            _ => StatusMessage
+        };
+        SetStatus(Phase, msg);
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
@@ -121,11 +133,11 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
     {
         await DisposeClientAsync().ConfigureAwait(false);
 
-        if (!Config.MockMode && !Config.HasCredentials)
+        if (!Config.HasCredentials)
         {
             LatestState = new ChargerState().Snapshot();
             StateUpdated?.Invoke(LatestState);
-            SetStatus(ConnectionPhase.NotConfigured, "尚未設定 MAC 與 Token，點擊進行設定或掃碼取得");
+            SetStatus(ConnectionPhase.NotConfigured, AppStrings.NotConfigured(Config.Language));
             return;
         }
 
@@ -133,19 +145,15 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
 
         while (!ct.IsCancellationRequested)
         {
+            var lang = Config.Language;
             try
             {
                 SetStatus(
                     backoffSeconds == 2 ? ConnectionPhase.Connecting : ConnectionPhase.Reconnecting,
-                    Config.MockMode ? "啟動模擬充電器中…" : "正在掃描並連線至 CUKTECH 10 Ultra…");
+                    AppStrings.ConnectingDetail(lang));
 
-                IBleTransport transport = Config.MockMode
-                    ? new MockChargerTransport(MockChargerTransport.DefaultMockToken, dynamicScenario: true)
-                    : new WinRtBleTransport(Config.Mac, Config.BleAddress, TimeSpan.FromSeconds(10));
-
-                string token = Config.MockMode ? MockChargerTransport.DefaultMockToken : Config.Token;
-                var client = new CuktechUltraClient(transport, token);
-                client.State.MockMode = Config.MockMode;
+                IBleTransport transport = new WinRtBleTransport(Config.Mac, Config.BleAddress, TimeSpan.FromSeconds(10));
+                var client = new CuktechUltraClient(transport, Config.Token);
 
                 var lostTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 client.StateChanged += OnClientStateChanged;
@@ -163,8 +171,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
 
                 var initialSnap = await client.ConnectAsync(fetchInitialState: true, ct).ConfigureAwait(false);
 
-                // Remember resolved BLE address on Windows for faster reconnects
-                if (!Config.MockMode && !string.IsNullOrWhiteSpace(transport.ResolvedAddress) &&
+                if (!string.IsNullOrWhiteSpace(transport.ResolvedAddress) &&
                     !string.Equals(Config.BleAddress, transport.ResolvedAddress, StringComparison.OrdinalIgnoreCase))
                 {
                     Config.BleAddress = transport.ResolvedAddress;
@@ -175,11 +182,8 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
                 OnClientStateChanged(initialSnap);
                 SetStatus(
                     ConnectionPhase.Connected,
-                    Config.MockMode
-                        ? "模擬模式運行中（動態四口負載展示）"
-                        : $"已連線 · FW {initialSnap.FirmwareRevision}");
+                    $"{AppStrings.Connected(Config.Language)} · FW {initialSnap.FirmwareRevision}");
 
-                // Stay connected: fallback telemetry polling + watch disconnect
                 int pollSec = Math.Clamp(Config.PollIntervalSeconds, 0, 60);
                 int consecutivePollFailures = 0;
 
@@ -212,7 +216,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
 
                 if (!ct.IsCancellationRequested)
                 {
-                    SetStatus(ConnectionPhase.Reconnecting, "藍牙連線已中斷，準備自動重連…");
+                    SetStatus(ConnectionPhase.Reconnecting, AppStrings.ConnectionLost(Config.Language));
                 }
             }
             catch (OperationCanceledException)
@@ -231,7 +235,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
             if (ct.IsCancellationRequested)
                 break;
 
-            SetStatus(ConnectionPhase.Reconnecting, $"{backoffSeconds} 秒後重新連線… ({StatusMessage})");
+            SetStatus(ConnectionPhase.Reconnecting, $"{AppStrings.ReconnectingIn(Config.Language, backoffSeconds)} ({StatusMessage})");
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), ct).ConfigureAwait(false);
@@ -271,7 +275,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
         var client = _client;
         if (client is null || !client.IsConnected)
         {
-            CommandError?.Invoke("尚未連線至充電器。");
+            CommandError?.Invoke(AppStrings.NotConnectedErr(Config.Language));
             return;
         }
 
@@ -281,7 +285,7 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            CommandError?.Invoke($"指令執行失敗：{ex.Message}");
+            CommandError?.Invoke(AppStrings.CommandFailed(Config.Language, ex.Message));
         }
     }
 

@@ -6,8 +6,8 @@ namespace Cuktech.App.UI;
 
 /// <summary>
 /// Renders a 32-bit premultiplied ARGB DIB surface combining anti-aliased GDI+ shapes
-/// with native Windows UxTheme DrawThemeTextEx (DTT_COMPOSITED) text rendering so small
-/// taskbar typography is as razor-sharp as the native Windows 11 taskbar clock.
+/// with native Windows UxTheme DrawThemeTextEx (DTT_COMPOSITED) text rendering.
+/// Supports reusing a persistent UxTheme handle across frames for ultra-smooth 60-120fps animations.
 /// </summary>
 public sealed class CrispLayeredCanvas : IDisposable
 {
@@ -97,12 +97,26 @@ public sealed class CrispLayeredCanvas : IDisposable
     private readonly IntPtr _oldBitmap;
     private readonly IntPtr _pBits;
     private readonly IntPtr _hTheme;
+    private readonly bool _ownsTheme;
 
     public int Width { get; }
     public int Height { get; }
-    public IntPtr MemDc => _memDc;
 
-    public CrispLayeredCanvas(int width, int height, IntPtr themeWindowHwnd)
+    public static IntPtr OpenSharedTheme(IntPtr hwnd)
+    {
+        IntPtr h = OpenThemeData(hwnd, "CompositedWindow::Window");
+        if (h == IntPtr.Zero)
+            h = OpenThemeData(IntPtr.Zero, "Window");
+        return h;
+    }
+
+    public static void CloseSharedTheme(IntPtr hTheme)
+    {
+        if (hTheme != IntPtr.Zero)
+            CloseThemeData(hTheme);
+    }
+
+    public CrispLayeredCanvas(int width, int height, IntPtr themeWindowHwnd, IntPtr sharedThemeHandle = default)
     {
         Width = Math.Max(1, width);
         Height = Math.Max(1, height);
@@ -116,7 +130,7 @@ public sealed class CrispLayeredCanvas : IDisposable
             {
                 biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
                 biWidth = Width,
-                biHeight = -Height, // Top-down DIB
+                biHeight = -Height,
                 biPlanes = 1,
                 biBitCount = 32,
                 biCompression = BI_RGB
@@ -125,14 +139,19 @@ public sealed class CrispLayeredCanvas : IDisposable
 
         _hBitmap = CreateDIBSection(_screenDc, ref bmi, DIB_RGB_COLORS, out _pBits, IntPtr.Zero, 0);
         _oldBitmap = TaskbarHelper.SelectObject(_memDc, _hBitmap);
-        _hTheme = OpenThemeData(themeWindowHwnd, "CompositedWindow::Window");
-        if (_hTheme == IntPtr.Zero)
-            _hTheme = OpenThemeData(IntPtr.Zero, "Window");
+
+        if (sharedThemeHandle != IntPtr.Zero)
+        {
+            _hTheme = sharedThemeHandle;
+            _ownsTheme = false;
+        }
+        else
+        {
+            _hTheme = OpenSharedTheme(themeWindowHwnd);
+            _ownsTheme = true;
+        }
     }
 
-    /// <summary>
-    /// Draws GDI+ shapes (rounded pill, dividers, status dots) directly into the 32-bit DIB with proper premultiplied alpha.
-    /// </summary>
     public void DrawShapes(Action<Graphics> drawAction)
     {
         using var bmp = new Bitmap(Width, Height, Width * 4, PixelFormat.Format32bppPArgb, _pBits);
@@ -154,7 +173,7 @@ public sealed class CrispLayeredCanvas : IDisposable
             fdwItalic: 0,
             fdwUnderline: 0,
             fdwStrikeOut: 0,
-            fdwCharSet: 1, // DEFAULT_CHARSET
+            fdwCharSet: 1,
             fdwOutputPrecision: 0,
             fdwClipPrecision: 0,
             fdwQuality: CLEARTYPE_QUALITY,
@@ -164,7 +183,11 @@ public sealed class CrispLayeredCanvas : IDisposable
 
     public void DrawText(string text, IntPtr hFont, Rectangle rect, Color color, int dtFlags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX)
     {
-        if (string.IsNullOrEmpty(text)) return;
+        if (string.IsNullOrEmpty(text) || rect.Width <= 1 || rect.Height <= 1) return;
+
+        // Clip cleanly to canvas bounds so animating/expanding width never draws past rounded pill edge
+        var clipped = Rectangle.Intersect(rect, new Rectangle(2, 0, Math.Max(0, Width - 4), Height));
+        if (clipped.Width <= 1 || clipped.Height <= 1) return;
 
         if (_hTheme != IntPtr.Zero)
         {
@@ -175,9 +198,11 @@ public sealed class CrispLayeredCanvas : IDisposable
                 {
                     Left = rect.Left,
                     Top = rect.Top,
-                    Right = rect.Right,
+                    Right = Math.Min(rect.Right, Width - 3),
                     Bottom = rect.Bottom
                 };
+                if (r.Right <= r.Left) return;
+
                 var opts = new DTTOPTS
                 {
                     dwSize = Marshal.SizeOf<DTTOPTS>(),
@@ -193,7 +218,6 @@ public sealed class CrispLayeredCanvas : IDisposable
             }
         }
 
-        // Fallback if UxTheme is unavailable
         using var bmp = new Bitmap(Width, Height, Width * 4, PixelFormat.Format32bppPArgb, _pBits);
         using var g = Graphics.FromImage(bmp);
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
@@ -233,9 +257,6 @@ public sealed class CrispLayeredCanvas : IDisposable
             TaskbarHelper.ULW_ALPHA);
     }
 
-    /// <summary>
-    /// Composites this premultiplied ARGB DIB onto a solid backdrop bitmap (for visual diagnostics/testing).
-    /// </summary>
     public Bitmap CompositePreviewOn(Color backdrop)
     {
         var dst = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
@@ -248,7 +269,7 @@ public sealed class CrispLayeredCanvas : IDisposable
 
     public void Dispose()
     {
-        if (_hTheme != IntPtr.Zero)
+        if (_ownsTheme && _hTheme != IntPtr.Zero)
             CloseThemeData(_hTheme);
         if (_oldBitmap != IntPtr.Zero)
             TaskbarHelper.SelectObject(_memDc, _oldBitmap);

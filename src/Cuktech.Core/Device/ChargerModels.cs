@@ -120,7 +120,6 @@ public sealed class ChargerState
     public string SerialNumber { get; set; } = "";
     public string FirmwareRevision { get; set; } = "";
     public bool Connected { get; set; }
-    public bool MockMode { get; set; }
     public DateTimeOffset LastUpdated { get; set; } = DateTimeOffset.MinValue;
 
     public Dictionary<string, PortTelemetry> Ports { get; } = new(StringComparer.OrdinalIgnoreCase)
@@ -166,7 +165,6 @@ public sealed class ChargerState
                 SerialNumber,
                 FirmwareRevision,
                 Connected,
-                MockMode,
                 LastUpdated,
                 c1, c2, c3, a,
                 Math.Round(c1.PowerW + c2.PowerW + c3.PowerW + a.PowerW, 1),
@@ -308,7 +306,6 @@ public sealed record ChargerStateSnapshot(
     string SerialNumber,
     string FirmwareRevision,
     bool Connected,
-    bool MockMode,
     DateTimeOffset LastUpdated,
     PortTelemetry C1,
     PortTelemetry C2,

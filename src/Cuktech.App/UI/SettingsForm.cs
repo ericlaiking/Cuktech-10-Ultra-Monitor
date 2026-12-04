@@ -7,8 +7,8 @@ using Cuktech.Core.Device;
 namespace Cuktech.App.UI;
 
 /// <summary>
-/// Modern Fluent Settings dialog with zero-overlap DPI-safe layout,
-/// built-in Xiaomi QR Token retrieval, native BLE scanner, and live Light/Dark/Accent theme customization.
+/// Clean, intuitive, zero-clipping Fluent Settings dialog with live ZH/EN language switching,
+/// live Theme &amp; Accent preview, built-in Xiaomi QR Token retrieval, and native BLE scanner.
 /// </summary>
 public sealed class SettingsForm : Form
 {
@@ -16,24 +16,31 @@ public sealed class SettingsForm : Form
     private readonly Action<AppConfig> _onSave;
     private UiTheme _theme;
 
+    private UiLanguage _selectedLang;
     private AppThemeMode _selectedThemeMode;
     private AppThemeMode _selectedTaskbarThemeMode;
-    private AccentPreset _selectedAccent;
+    private TaskbarDisplayMode _selectedDisplayMode;
+    private TaskbarAnchorSide _selectedAnchorSide;
 
-    // Top custom nav tabs
+    // Top nav pills
     private readonly FluentPillButton _tabConnBtn;
     private readonly FluentPillButton _tabUiBtn;
     private readonly Panel _pageConn;
     private readonly Panel _pageUi;
 
     // Page 1: BLE & Token
-    private readonly FluentCard _manualCard;
+    private readonly Label _secCredTitle;
+    private readonly Label _lblMac;
+    private readonly Label _lblBleAddr;
+    private readonly Label _lblToken;
+    private readonly Label _lblShowPlain;
+    private readonly Label _hintOffline;
     private readonly TextBox _macBox;
     private readonly TextBox _bleAddrBox;
     private readonly TextBox _tokenBox;
     private readonly FluentToggleSwitch _showTokenToggle;
 
-    private readonly FluentCard _qrCard;
+    private readonly Label _secQrTitle;
     private readonly ComboBox _serverCombo;
     private readonly CheckBox _allDevicesCheck;
     private readonly FluentPillButton _qrStartBtn;
@@ -43,31 +50,42 @@ public sealed class SettingsForm : Form
     private readonly ListView _cloudList;
     private readonly FluentPillButton _applyCloudBtn;
 
-    private readonly FluentCard _scanCard;
+    private readonly Label _secScanTitle;
     private readonly FluentPillButton _bleScanBtn;
     private readonly ListView _bleList;
 
     private CancellationTokenSource? _qrCts;
     private CancellationTokenSource? _scanCts;
     private string _currentLoginUrl = "";
+    private bool _qrHasCustomStatus;
 
-    // Page 2: Theme & Taskbar
-    private readonly FluentCard _themeCard;
+    // Page 2: Appearance, Language & Taskbar
+    private readonly Label _secLookTitle;
+    private readonly Label _lblLang;
+    private readonly Label _lblAppTheme;
+    private readonly Label _lblTbTheme;
+    private readonly Dictionary<UiLanguage, FluentPillButton> _langBtns = new();
     private readonly Dictionary<AppThemeMode, FluentPillButton> _appThemeBtns = new();
     private readonly Dictionary<AppThemeMode, FluentPillButton> _tbThemeBtns = new();
-    private readonly Dictionary<AccentPreset, FluentPillButton> _accentBtns = new();
 
-    private readonly FluentCard _taskbarCard;
-    private readonly ComboBox _displayModeCombo;
-    private readonly ComboBox _anchorCombo;
+    private readonly Label _secTbLayoutTitle;
+    private readonly Label _lblDisplayMode;
+    private readonly Label _lblAnchor;
+    private readonly Label _lblOffsetX;
+    private readonly Label _lblPollSec;
+    private readonly Label _hintDragPoll;
+    private readonly Dictionary<TaskbarDisplayMode, FluentPillButton> _modeBtns = new();
+    private readonly Dictionary<TaskbarAnchorSide, FluentPillButton> _anchorBtns = new();
     private readonly NumericUpDown _offsetNum;
     private readonly NumericUpDown _pollNum;
 
-    private readonly FluentCard _behaviorCard;
+    private readonly Label _secGeneralTitle;
+    private readonly Label _lblShowOverlay;
+    private readonly Label _lblHideFullscreen;
+    private readonly Label _lblAutoStart;
     private readonly FluentToggleSwitch _showOverlayToggle;
     private readonly FluentToggleSwitch _hideFullscreenToggle;
     private readonly FluentToggleSwitch _autoStartToggle;
-    private readonly FluentToggleSwitch _mockModeToggle;
 
     // Footer
     private readonly FluentPillButton _saveBtn;
@@ -81,22 +99,24 @@ public sealed class SettingsForm : Form
     {
         _config = config;
         _onSave = onSave;
+        _selectedLang = config.Language;
         _selectedThemeMode = config.ThemeMode;
         _selectedTaskbarThemeMode = config.TaskbarThemeMode;
-        _selectedAccent = config.AccentPreset;
+        _selectedDisplayMode = config.DisplayMode;
+        _selectedAnchorSide = config.AnchorSide;
         _theme = UiTheme.Create(config, forTaskbar: false);
 
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "CUKTECH 10 Ultra 設定";
         var appIcon = TrayApplicationContext.LoadEmbeddedAppIcon();
         if (appIcon is not null) Icon = appIcon;
+
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9f);
-        ClientSize = new Size(710, 730);
-        Padding = new Padding(16);
+        ClientSize = new Size(700, 748);
+        Padding = new Padding(16, 14, 16, 14);
         DoubleBuffered = true;
 
         var root = new TableLayoutPanel
@@ -104,26 +124,29 @@ public sealed class SettingsForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 3,
-            BackColor = Color.Transparent
+            BackColor = Color.Transparent,
+            Margin = Padding.Empty
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // ══════════ Top Navigation Pills ══════════
         var navFlow = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 0, 0, 8)
+            Margin = new Padding(0, 0, 0, 10)
         };
 
         _tabConnBtn = new FluentPillButton
         {
-            Text = "藍牙配對與 Token 取得",
-            Size = new Size(176, 32),
+            Size = new Size(162, 33),
             CornerRadius = 8,
             Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
             Selected = true,
@@ -131,19 +154,17 @@ public sealed class SettingsForm : Form
         };
         _tabUiBtn = new FluentPillButton
         {
-            Text = "外觀主題與工作列看板",
-            Size = new Size(176, 32),
+            Size = new Size(162, 33),
             CornerRadius = 8,
             Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
             Selected = false
         };
-
         _tabConnBtn.Click += (_, _) => SwitchPage(0);
         _tabUiBtn.Click += (_, _) => SwitchPage(1);
         navFlow.Controls.AddRange([_tabConnBtn, _tabUiBtn]);
 
         // ══════════ Page Container ══════════
-        var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+        var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
 
         // ────────── PAGE 1: BLE & Token ──────────
         _pageConn = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.Transparent };
@@ -157,8 +178,8 @@ public sealed class SettingsForm : Form
         };
         connStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        // Card 1: Credentials
-        _manualCard = CreateCard(10);
+        // Card 1: Device Credentials
+        var manualCard = CreateCard(10);
         var manualGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -167,31 +188,33 @@ public sealed class SettingsForm : Form
             RowCount = 4,
             BackColor = Color.Transparent
         };
-        manualGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+        manualGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
         manualGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        manualGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
+        manualGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
         manualGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         manualGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         manualGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         manualGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         manualGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var credTitle = CreateSectionTitle($"裝置憑證（儲存於 {ConfigStore.DefaultConfigPath}）");
-        manualGrid.SetColumnSpan(credTitle, 4);
-        manualGrid.Controls.Add(credTitle, 0, 0);
+        _secCredTitle = CreateSectionTitle();
+        manualGrid.SetColumnSpan(_secCredTitle, 4);
+        manualGrid.Controls.Add(_secCredTitle, 0, 0);
 
-        manualGrid.Controls.Add(CreateFieldLabel("裝置 MAC"), 0, 1);
+        _lblMac = CreateFieldLabel();
         _macBox = CreateInput(config.Mac, "AA:BB:CC:DD:EE:FF");
+        _lblBleAddr = CreateFieldLabel();
+        _bleAddrBox = CreateInput(config.BleAddress, "");
+        manualGrid.Controls.Add(_lblMac, 0, 1);
         manualGrid.Controls.Add(_macBox, 1, 1);
-
-        manualGrid.Controls.Add(CreateFieldLabel("BLE 位址(選填)"), 2, 1);
-        _bleAddrBox = CreateInput(config.BleAddress, "連線後自動填入");
+        manualGrid.Controls.Add(_lblBleAddr, 2, 1);
         manualGrid.Controls.Add(_bleAddrBox, 3, 1);
 
-        manualGrid.Controls.Add(CreateFieldLabel("24 位 Token"), 0, 2);
-        _tokenBox = CreateInput(config.Token, "12-byte (24位十六進位 StandardAuth Token)");
+        _lblToken = CreateFieldLabel();
+        _tokenBox = CreateInput(config.Token, "");
         _tokenBox.UseSystemPasswordChar = true;
         manualGrid.SetColumnSpan(_tokenBox, 2);
+        manualGrid.Controls.Add(_lblToken, 0, 2);
         manualGrid.Controls.Add(_tokenBox, 1, 2);
 
         var showTokRow = new FlowLayoutPanel
@@ -205,20 +228,20 @@ public sealed class SettingsForm : Form
         };
         _showTokenToggle = new FluentToggleSwitch { Size = new Size(36, 19), Margin = new Padding(6, 2, 0, 0) };
         _showTokenToggle.ToggledByUser += (_, _) => _tokenBox.UseSystemPasswordChar = !_showTokenToggle.Checked;
-        var showTokLbl = CreateMutedLabel("顯示明文");
-        showTokLbl.Margin = new Padding(0, 3, 0, 0);
+        _lblShowPlain = CreateMutedLabel();
+        _lblShowPlain.Margin = new Padding(0, 3, 0, 0);
         showTokRow.Controls.Add(_showTokenToggle);
-        showTokRow.Controls.Add(showTokLbl);
+        showTokRow.Controls.Add(_lblShowPlain);
         manualGrid.Controls.Add(showTokRow, 3, 2);
 
-        var credHint = CreateMutedLabel("設定完成後 100% 本地離線 BLE 直連，不需米家 App。注意：請填入 24 位 Token，非 32 位 BeaconKey。");
-        credHint.Margin = new Padding(0, 6, 0, 0);
-        manualGrid.SetColumnSpan(credHint, 4);
-        manualGrid.Controls.Add(credHint, 0, 3);
-        _manualCard.Controls.Add(manualGrid);
+        _hintOffline = CreateMutedLabel();
+        _hintOffline.Margin = new Padding(0, 5, 0, 0);
+        manualGrid.SetColumnSpan(_hintOffline, 4);
+        manualGrid.Controls.Add(_hintOffline, 0, 3);
+        manualCard.Controls.Add(manualGrid);
 
-        // Card 2: Xiaomi QR Auth
-        _qrCard = CreateCard(10);
+        // Card 2: Xiaomi QR Login
+        var qrCard = CreateCard(10);
         var qrRoot = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -228,7 +251,9 @@ public sealed class SettingsForm : Form
             BackColor = Color.Transparent
         };
         qrRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        qrRoot.Controls.Add(CreateSectionTitle("方法 A：一次性小米帳號掃碼自動抓取 MAC 與 Token"), 0, 0);
+
+        _secQrTitle = CreateSectionTitle();
+        qrRoot.Controls.Add(_secQrTitle, 0, 0);
 
         var qrToolbar = new FlowLayoutPanel
         {
@@ -236,17 +261,17 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
-            Margin = new Padding(0, 4, 0, 8),
+            Margin = new Padding(0, 2, 0, 8),
             BackColor = Color.Transparent
         };
 
         _serverCombo = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 128,
-            Margin = new Padding(0, 2, 10, 0)
+            Width = 122,
+            Margin = new Padding(0, 2, 8, 0)
         };
-        _serverCombo.Items.AddRange(["cn (中國大陸)", "sg (新加坡)", "de (歐洲)", "us (美洲)", "ru (俄羅斯)", "i2 (印度)"]);
+        _serverCombo.Items.AddRange(["cn (China)", "sg (Singapore)", "de (Europe)", "us (USA)", "ru (Russia)", "i2 (India)"]);
         _serverCombo.SelectedIndex = config.CloudServer switch
         {
             "sg" => 1,
@@ -259,14 +284,12 @@ public sealed class SettingsForm : Form
 
         _allDevicesCheck = new CheckBox
         {
-            Text = "含全部裝置",
             AutoSize = true,
-            Margin = new Padding(0, 5, 10, 0)
+            Margin = new Padding(2, 5, 10, 0)
         };
 
         _qrStartBtn = new FluentPillButton
         {
-            Text = "產生登入 QR Code",
             Size = new Size(146, 28),
             CornerRadius = 7,
             Selected = true,
@@ -277,8 +300,7 @@ public sealed class SettingsForm : Form
 
         _copyUrlBtn = new FluentPillButton
         {
-            Text = "複製連結",
-            Size = new Size(80, 28),
+            Size = new Size(84, 28),
             CornerRadius = 7,
             Enabled = false,
             Font = new Font("Segoe UI", 8.5f)
@@ -288,8 +310,9 @@ public sealed class SettingsForm : Form
             if (!string.IsNullOrWhiteSpace(_currentLoginUrl))
             {
                 Clipboard.SetText(_currentLoginUrl);
+                _qrHasCustomStatus = true;
                 if (_qrStatusLabel is not null)
-                    _qrStatusLabel.Text = "已複製登入連結，可直接貼到手機瀏覽器確認！";
+                    _qrStatusLabel.Text = AppStrings.QrCopiedTip(_selectedLang);
             }
         };
 
@@ -299,17 +322,17 @@ public sealed class SettingsForm : Form
         var qrBody = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Height = 158,
+            Height = 136,
             ColumnCount = 2,
             RowCount = 1,
             BackColor = Color.Transparent
         };
-        qrBody.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 152));
+        qrBody.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 136));
         qrBody.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         _qrPicture = new PictureBox
         {
-            Size = new Size(142, 142),
+            Size = new Size(126, 126),
             SizeMode = PictureBoxSizeMode.Zoom,
             BorderStyle = BorderStyle.FixedSingle,
             Margin = new Padding(0, 0, 10, 0)
@@ -328,12 +351,11 @@ public sealed class SettingsForm : Form
 
         _qrStatusLabel = new Label
         {
-            Text = "點「產生登入 QR Code」後用米家 App 掃描確認，即可自動帶出 Token。",
             Dock = DockStyle.Fill,
             AutoSize = true,
-            MaximumSize = new Size(460, 40),
-            Margin = new Padding(0, 0, 0, 6),
-            Font = new Font("Segoe UI", 8.4f)
+            MaximumSize = new Size(460, 38),
+            Margin = new Padding(0, 0, 0, 5),
+            Font = new Font("Segoe UI", 8.3f)
         };
         _mutedLabels.Add(_qrStatusLabel);
 
@@ -344,15 +366,14 @@ public sealed class SettingsForm : Form
             FullRowSelect = true,
             BorderStyle = BorderStyle.FixedSingle
         };
-        _cloudList.Columns.Add("名稱", 110);
-        _cloudList.Columns.Add("MAC", 125);
-        _cloudList.Columns.Add("Token (24位)", 190);
+        _cloudList.Columns.Add("", 110);
+        _cloudList.Columns.Add("", 125);
+        _cloudList.Columns.Add("", 190);
         _cloudList.DoubleClick += (_, _) => ApplySelectedCloudDevice();
 
         _applyCloudBtn = new FluentPillButton
         {
-            Text = "套用選取的雲端裝置到上方欄位",
-            Size = new Size(216, 26),
+            Size = new Size(140, 26),
             CornerRadius = 7,
             Enabled = false,
             Anchor = AnchorStyles.Right,
@@ -368,10 +389,10 @@ public sealed class SettingsForm : Form
         qrBody.Controls.Add(_qrPicture, 0, 0);
         qrBody.Controls.Add(qrRight, 1, 0);
         qrRoot.Controls.Add(qrBody, 0, 2);
-        _qrCard.Controls.Add(qrRoot);
+        qrCard.Controls.Add(qrRoot);
 
         // Card 3: Local BLE Scanner
-        _scanCard = CreateCard(0);
+        var scanCard = CreateCard(0);
         var scanRoot = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -381,15 +402,15 @@ public sealed class SettingsForm : Form
             BackColor = Color.Transparent
         };
         scanRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        scanRoot.Controls.Add(CreateSectionTitle("方法 B：本地藍牙掃描（確認裝置廣播中，雙擊可帶入 MAC）"), 0, 0);
+        _secScanTitle = CreateSectionTitle();
+        scanRoot.Controls.Add(_secScanTitle, 0, 0);
 
         _bleScanBtn = new FluentPillButton
         {
-            Text = "掃描附近 0xFE95 充電器 (6 秒)",
-            Size = new Size(205, 28),
+            Size = new Size(192, 28),
             CornerRadius = 7,
             Font = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold),
-            Margin = new Padding(0, 4, 0, 8)
+            Margin = new Padding(0, 2, 0, 7)
         };
         _bleScanBtn.Click += async (_, _) => await StartBleScanAsync();
         scanRoot.Controls.Add(_bleScanBtn, 0, 1);
@@ -397,16 +418,16 @@ public sealed class SettingsForm : Form
         _bleList = new ListView
         {
             Dock = DockStyle.Fill,
-            Height = 72,
+            Height = 70,
             View = View.Details,
             FullRowSelect = true,
             BorderStyle = BorderStyle.FixedSingle
         };
-        _bleList.Columns.Add("匹配", 46);
-        _bleList.Columns.Add("名稱", 160);
-        _bleList.Columns.Add("BLE 位址", 136);
-        _bleList.Columns.Add("MiBeacon MAC", 136);
-        _bleList.Columns.Add("RSSI", 76);
+        _bleList.Columns.Add("", 48);
+        _bleList.Columns.Add("", 155);
+        _bleList.Columns.Add("", 134);
+        _bleList.Columns.Add("MiBeacon MAC", 134);
+        _bleList.Columns.Add("RSSI", 74);
         _bleList.DoubleClick += (_, _) =>
         {
             if (_bleList.SelectedItems.Count > 0 && _bleList.SelectedItems[0].Tag is DiscoveredCharger dev)
@@ -419,14 +440,14 @@ public sealed class SettingsForm : Form
             }
         };
         scanRoot.Controls.Add(_bleList, 0, 2);
-        _scanCard.Controls.Add(scanRoot);
+        scanCard.Controls.Add(scanRoot);
 
-        connStack.Controls.Add(_manualCard, 0, 0);
-        connStack.Controls.Add(_qrCard, 0, 1);
-        connStack.Controls.Add(_scanCard, 0, 2);
+        connStack.Controls.Add(manualCard, 0, 0);
+        connStack.Controls.Add(qrCard, 0, 1);
+        connStack.Controls.Add(scanCard, 0, 2);
         _pageConn.Controls.Add(connStack);
 
-        // ────────── PAGE 2: Theme & Taskbar ──────────
+        // ────────── PAGE 2: Appearance, Language & Taskbar ──────────
         _pageUi = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, BackColor = Color.Transparent };
         var uiStack = new TableLayoutPanel
         {
@@ -438,9 +459,9 @@ public sealed class SettingsForm : Form
         };
         uiStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        // Theme & Accent Card
-        _themeCard = CreateCard(10);
-        var themeGrid = new TableLayoutPanel
+        // Card 1: Appearance & Language
+        var lookCard = CreateCard(10);
+        var lookGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
@@ -448,24 +469,49 @@ public sealed class SettingsForm : Form
             RowCount = 4,
             BackColor = Color.Transparent
         };
-        themeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148));
-        themeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        lookGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
+        lookGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        var themeTitle = CreateSectionTitle("外觀色系與強調色（即時預覽）");
-        themeGrid.SetColumnSpan(themeTitle, 2);
-        themeGrid.Controls.Add(themeTitle, 0, 0);
+        _secLookTitle = CreateSectionTitle();
+        lookGrid.SetColumnSpan(_secLookTitle, 2);
+        lookGrid.Controls.Add(_secLookTitle, 0, 0);
 
-        // App Theme row
-        themeGrid.Controls.Add(CreateFieldLabel("儀表板與視窗主題"), 0, 1);
-        var appThemeFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 6) };
+        // Language pills
+        _lblLang = CreateFieldLabel();
+        var langFlow = CreatePillRow();
+        foreach (var (langVal, title) in new[] { (UiLanguage.TraditionalChinese, "繁體中文"), (UiLanguage.English, "English") })
+        {
+            var btn = new FluentPillButton
+            {
+                Text = title,
+                Size = new Size(106, 29),
+                CornerRadius = 7,
+                Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+                Selected = _selectedLang == langVal,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            btn.Click += (_, _) =>
+            {
+                _selectedLang = langVal;
+                foreach (var kv in _langBtns) kv.Value.Selected = kv.Key == langVal;
+                ApplyLanguage();
+            };
+            _langBtns[langVal] = btn;
+            langFlow.Controls.Add(btn);
+        }
+        lookGrid.Controls.Add(_lblLang, 0, 1);
+        lookGrid.Controls.Add(langFlow, 1, 1);
+
+        // App theme pills
+        _lblAppTheme = CreateFieldLabel();
+        var appThemeFlow = CreatePillRow();
         foreach (var mode in new[] { AppThemeMode.System, AppThemeMode.Dark, AppThemeMode.Light })
         {
             var btn = new FluentPillButton
             {
-                Text = UiTheme.ThemeModeLabel(mode),
-                Size = new Size(134, 29),
+                Size = new Size(106, 29),
                 CornerRadius = 7,
-                Font = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold),
+                Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
                 Selected = _selectedThemeMode == mode,
                 Margin = new Padding(0, 0, 8, 0)
             };
@@ -478,19 +524,19 @@ public sealed class SettingsForm : Form
             _appThemeBtns[mode] = btn;
             appThemeFlow.Controls.Add(btn);
         }
-        themeGrid.Controls.Add(appThemeFlow, 1, 1);
+        lookGrid.Controls.Add(_lblAppTheme, 0, 2);
+        lookGrid.Controls.Add(appThemeFlow, 1, 2);
 
-        // Taskbar Theme row
-        themeGrid.Controls.Add(CreateFieldLabel("工作列看板色系"), 0, 2);
-        var tbThemeFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 6) };
+        // Taskbar theme pills
+        _lblTbTheme = CreateFieldLabel();
+        var tbThemeFlow = CreatePillRow(bottomMargin: 0);
         foreach (var mode in new[] { AppThemeMode.System, AppThemeMode.Dark, AppThemeMode.Light })
         {
             var btn = new FluentPillButton
             {
-                Text = UiTheme.ThemeModeLabel(mode),
-                Size = new Size(134, 29),
+                Size = new Size(106, 29),
                 CornerRadius = 7,
-                Font = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold),
+                Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
                 Selected = _selectedTaskbarThemeMode == mode,
                 Margin = new Padding(0, 0, 8, 0)
             };
@@ -502,44 +548,12 @@ public sealed class SettingsForm : Form
             _tbThemeBtns[mode] = btn;
             tbThemeFlow.Controls.Add(btn);
         }
-        themeGrid.Controls.Add(tbThemeFlow, 1, 2);
+        lookGrid.Controls.Add(_lblTbTheme, 0, 3);
+        lookGrid.Controls.Add(tbThemeFlow, 1, 3);
+        lookCard.Controls.Add(lookGrid);
 
-        // Accent color presets row
-        themeGrid.Controls.Add(CreateFieldLabel("強調色系 (Accent)"), 0, 3);
-        var accentFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 2) };
-        (AccentPreset Preset, string ShortName)[] accents =
-        [
-            (AccentPreset.Cyan, "● 青藍"),
-            (AccentPreset.Blue, "● 蔚藍"),
-            (AccentPreset.Emerald, "● 翡翠綠"),
-            (AccentPreset.Violet, "● 極光紫"),
-            (AccentPreset.Amber, "● 琥珀橘")
-        ];
-        foreach (var (preset, shortName) in accents)
-        {
-            var btn = new FluentPillButton
-            {
-                Text = shortName,
-                Size = new Size(84, 29),
-                CornerRadius = 7,
-                Font = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold),
-                Selected = _selectedAccent == preset,
-                Margin = new Padding(0, 0, 6, 4)
-            };
-            btn.Click += (_, _) =>
-            {
-                _selectedAccent = preset;
-                foreach (var kv in _accentBtns) kv.Value.Selected = kv.Key == preset;
-                PreviewThemeLive();
-            };
-            _accentBtns[preset] = btn;
-            accentFlow.Controls.Add(btn);
-        }
-        themeGrid.Controls.Add(accentFlow, 1, 3);
-        _themeCard.Controls.Add(themeGrid);
-
-        // Taskbar Layout Card
-        _taskbarCard = CreateCard(10);
+        // Card 2: Taskbar Layout (clean pill selectors + compact numeric row)
+        var tbCard = CreateCard(10);
         var tbGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -548,104 +562,146 @@ public sealed class SettingsForm : Form
             RowCount = 5,
             BackColor = Color.Transparent
         };
-        tbGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148));
+        tbGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
         tbGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        var tbTitle = CreateSectionTitle("工作列看板排版與位置");
-        tbGrid.SetColumnSpan(tbTitle, 2);
-        tbGrid.Controls.Add(tbTitle, 0, 0);
+        _secTbLayoutTitle = CreateSectionTitle();
+        tbGrid.SetColumnSpan(_secTbLayoutTitle, 2);
+        tbGrid.Controls.Add(_secTbLayoutTitle, 0, 0);
 
-        tbGrid.Controls.Add(CreateFieldLabel("顯示模式"), 0, 1);
-        _displayModeCombo = new ComboBox
+        _lblDisplayMode = CreateFieldLabel();
+        var modeFlow = CreatePillRow();
+        foreach (var m in new[] { TaskbarDisplayMode.DynamicCompact, TaskbarDisplayMode.FourPortGrid, TaskbarDisplayMode.PowerBarOnly })
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 2, 0, 6)
-        };
-        _displayModeCombo.Items.AddRange([
-            "模式 C：動態展開（僅展開輸出中 Port，空間緊湊自動轉 2×2）",
-            "模式 B：固定四口雙行（永遠顯示 C1 / C2 / C3 / A）",
-            "模式 A：精簡功率條（僅顯示總瓦數與活躍口瓦數）"
-        ]);
-        _displayModeCombo.SelectedIndex = (int)config.DisplayMode;
-        tbGrid.Controls.Add(_displayModeCombo, 1, 1);
+            var btn = new FluentPillButton
+            {
+                Size = new Size(106, 29),
+                CornerRadius = 7,
+                Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+                Selected = _selectedDisplayMode == m,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            btn.Click += (_, _) =>
+            {
+                _selectedDisplayMode = m;
+                foreach (var kv in _modeBtns) kv.Value.Selected = kv.Key == m;
+            };
+            _modeBtns[m] = btn;
+            modeFlow.Controls.Add(btn);
+        }
+        tbGrid.Controls.Add(_lblDisplayMode, 0, 1);
+        tbGrid.Controls.Add(modeFlow, 1, 1);
 
-        tbGrid.Controls.Add(CreateFieldLabel("停靠位置"), 0, 2);
-        _anchorCombo = new ComboBox
+        _lblAnchor = CreateFieldLabel();
+        var anchorFlow = CreatePillRow();
+        foreach (var a in new[] { TaskbarAnchorSide.TrayLeft, TaskbarAnchorSide.TaskbarLeft })
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
+            var btn = new FluentPillButton
+            {
+                Size = new Size(124, 29),
+                CornerRadius = 7,
+                Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+                Selected = _selectedAnchorSide == a,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            btn.Click += (_, _) =>
+            {
+                _selectedAnchorSide = a;
+                foreach (var kv in _anchorBtns) kv.Value.Selected = kv.Key == a;
+            };
+            _anchorBtns[a] = btn;
+            anchorFlow.Controls.Add(btn);
+        }
+        tbGrid.Controls.Add(_lblAnchor, 0, 2);
+        tbGrid.Controls.Add(anchorFlow, 1, 2);
+
+        _lblOffsetX = CreateFieldLabel();
+        var numRow = new FlowLayoutPanel
+        {
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 2, 0, 6)
+            AutoSize = true,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 3, 0, 4)
         };
-        _anchorCombo.Items.AddRange([
-            "系統匣左側（右邊界固定，新口啟動時向左平滑展開）",
-            "工作列左側（左邊界固定，新口啟動時向右平滑展開）"
-        ]);
-        _anchorCombo.SelectedIndex = (int)config.AnchorSide;
-        tbGrid.Controls.Add(_anchorCombo, 1, 2);
+        _offsetNum = new NumericUpDown
+        {
+            Width = 76,
+            Minimum = 0,
+            Maximum = 800,
+            Value = Math.Clamp(config.OffsetX, 0, 800),
+            Margin = new Padding(0, 0, 24, 0)
+        };
+        _lblPollSec = new Label
+        {
+            AutoSize = true,
+            Font = new Font("Segoe UI", 8.8f),
+            Margin = new Padding(0, 3, 8, 0)
+        };
+        _primaryLabels.Add(_lblPollSec);
+        _pollNum = new NumericUpDown
+        {
+            Width = 76,
+            Minimum = 0,
+            Maximum = 60,
+            Value = Math.Clamp(config.PollIntervalSeconds, 0, 60)
+        };
+        numRow.Controls.AddRange([_offsetNum, _lblPollSec, _pollNum]);
+        tbGrid.Controls.Add(_lblOffsetX, 0, 3);
+        tbGrid.Controls.Add(numRow, 1, 3);
 
-        tbGrid.Controls.Add(CreateFieldLabel("水平距離微調 (px)"), 0, 3);
-        var offsetRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 6) };
-        _offsetNum = new NumericUpDown { Width = 86, Minimum = 0, Maximum = 800, Value = Math.Clamp(config.OffsetX, 0, 800) };
-        var offsetHint = CreateMutedLabel("亦可直接按住 Alt + 滑鼠左鍵拖曳工作列看板微調");
-        offsetHint.Margin = new Padding(10, 4, 0, 0);
-        offsetRow.Controls.AddRange([_offsetNum, offsetHint]);
-        tbGrid.Controls.Add(offsetRow, 1, 3);
+        _hintDragPoll = CreateMutedLabel();
+        _hintDragPoll.Margin = new Padding(0, 3, 0, 0);
+        tbGrid.SetColumnSpan(_hintDragPoll, 2);
+        tbGrid.Controls.Add(_hintDragPoll, 0, 4);
+        tbCard.Controls.Add(tbGrid);
 
-        tbGrid.Controls.Add(CreateFieldLabel("保底輪詢週期 (秒)"), 0, 4);
-        var pollRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 2) };
-        _pollNum = new NumericUpDown { Width = 86, Minimum = 0, Maximum = 60, Value = Math.Clamp(config.PollIntervalSeconds, 0, 60) };
-        var pollHint = CreateMutedLabel("預設 3 秒；設為 0 則純依賴裝置 001B 主動推送");
-        pollHint.Margin = new Padding(10, 4, 0, 0);
-        pollRow.Controls.AddRange([_pollNum, pollHint]);
-        tbGrid.Controls.Add(pollRow, 1, 4);
-        _taskbarCard.Controls.Add(tbGrid);
-
-        // Behavior Card with sleek Fluent Toggle Switches
-        _behaviorCard = CreateCard(0);
-        var behGrid = new TableLayoutPanel
+        // Card 3: General Switches (no Mock mode)
+        var generalCard = CreateCard(0);
+        var genGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 2,
-            RowCount = 5,
+            RowCount = 4,
             BackColor = Color.Transparent
         };
-        behGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        behGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        genGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        genGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var behTitle = CreateSectionTitle("系統行為與測試模式");
-        behGrid.SetColumnSpan(behTitle, 2);
-        behGrid.Controls.Add(behTitle, 0, 0);
+        _secGeneralTitle = CreateSectionTitle();
+        genGrid.SetColumnSpan(_secGeneralTitle, 2);
+        genGrid.Controls.Add(_secGeneralTitle, 0, 0);
 
-        _showOverlayToggle = AddToggleRow(behGrid, 1, "在 Windows 工作列顯示即時資訊看板", config.ShowTaskbarOverlay);
-        _hideFullscreenToggle = AddToggleRow(behGrid, 2, "偵測到全螢幕應用程式（影片 / 遊戲）時自動隱藏看板", config.HideInFullscreen);
-        _autoStartToggle = AddToggleRow(behGrid, 3, "Windows 開機時自動啟動", TaskbarHelper.IsAutoStartEnabled());
-        _mockModeToggle = AddToggleRow(behGrid, 4, "啟用內建模擬充電器模式（免連實機循環預覽 0→4 口展開）", config.MockMode);
-        _behaviorCard.Controls.Add(behGrid);
+        (_lblShowOverlay, _showOverlayToggle) = AddToggleRow(genGrid, 1, config.ShowTaskbarOverlay);
+        (_lblHideFullscreen, _hideFullscreenToggle) = AddToggleRow(genGrid, 2, config.HideInFullscreen);
+        (_lblAutoStart, _autoStartToggle) = AddToggleRow(genGrid, 3, TaskbarHelper.IsAutoStartEnabled());
+        generalCard.Controls.Add(genGrid);
 
-        uiStack.Controls.Add(_themeCard, 0, 0);
-        uiStack.Controls.Add(_taskbarCard, 0, 1);
-        uiStack.Controls.Add(_behaviorCard, 0, 2);
+        uiStack.Controls.Add(lookCard, 0, 0);
+        uiStack.Controls.Add(tbCard, 0, 1);
+        uiStack.Controls.Add(generalCard, 0, 2);
         _pageUi.Controls.Add(uiStack);
 
         pageHost.Controls.Add(_pageConn);
         pageHost.Controls.Add(_pageUi);
 
-        // ══════════ Bottom Save / Cancel Bar ══════════
+        // ══════════ Bottom Save / Cancel Bar (AutoSize -> NEVER clipped at any DPI!) ══════════
         var bottomFlow = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Padding = new Padding(0, 8, 0, 0)
+            Padding = new Padding(0, 10, 0, 2),
+            Margin = Padding.Empty
         };
 
         _cancelBtn = new FluentPillButton
         {
-            Text = "取消",
-            Size = new Size(88, 32),
+            Size = new Size(92, 34),
             CornerRadius = 8,
             Font = new Font("Segoe UI", 9f),
             Margin = new Padding(8, 0, 0, 0)
@@ -654,11 +710,11 @@ public sealed class SettingsForm : Form
 
         _saveBtn = new FluentPillButton
         {
-            Text = "儲存並套用",
-            Size = new Size(116, 32),
+            Size = new Size(118, 34),
             CornerRadius = 8,
             Selected = true,
-            Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold)
+            Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
+            Margin = Padding.Empty
         };
         _saveBtn.Click += OnSaveClicked;
 
@@ -669,8 +725,11 @@ public sealed class SettingsForm : Form
         root.Controls.Add(bottomFlow, 0, 2);
         Controls.Add(root);
 
+        ApplyLanguage();
         ApplyTheme(_theme);
     }
+
+    public void SelectTab(int index) => SwitchPage(index);
 
     private FluentCard CreateCard(int bottomMargin)
     {
@@ -680,51 +739,62 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             CornerRadius = 11,
-            Padding = new Padding(14, 11, 14, 12),
+            Padding = new Padding(14, 11, 14, 11),
             Margin = new Padding(0, 0, 0, bottomMargin)
         };
         _cards.Add(c);
         return c;
     }
 
-    private Label CreateSectionTitle(string text)
+    private Label CreateSectionTitle()
     {
         var l = new Label
         {
-            Text = text,
-            Font = new Font("Segoe UI Semibold", 9.2f, FontStyle.Bold),
+            Font = new Font("Segoe UI Semibold", 9.3f, FontStyle.Bold),
             AutoSize = true,
+            UseMnemonic = false,
             Margin = new Padding(0, 0, 0, 8)
         };
         _primaryLabels.Add(l);
         return l;
     }
 
-    private Label CreateFieldLabel(string text)
+    private Label CreateFieldLabel()
     {
         var l = new Label
         {
-            Text = text,
             Font = new Font("Segoe UI", 8.8f),
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false,
             Margin = new Padding(0, 2, 4, 6)
         };
         _primaryLabels.Add(l);
         return l;
     }
 
-    private Label CreateMutedLabel(string text)
+    private Label CreateMutedLabel()
     {
         var l = new Label
         {
-            Text = text,
             Font = new Font("Segoe UI", 8.2f),
-            AutoSize = true
+            AutoSize = true,
+            UseMnemonic = false
         };
         _mutedLabels.Add(l);
         return l;
     }
+
+    private static FlowLayoutPanel CreatePillRow(int bottomMargin = 6) => new()
+    {
+        Dock = DockStyle.Fill,
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        FlowDirection = FlowDirection.LeftToRight,
+        WrapContents = false,
+        BackColor = Color.Transparent,
+        Margin = new Padding(0, 2, 0, bottomMargin)
+    };
 
     private static TextBox CreateInput(string text, string placeholder) => new()
     {
@@ -735,11 +805,10 @@ public sealed class SettingsForm : Form
         Margin = new Padding(0, 2, 8, 6)
     };
 
-    private FluentToggleSwitch AddToggleRow(TableLayoutPanel grid, int row, string labelText, bool initial)
+    private (Label Label, FluentToggleSwitch Switch) AddToggleRow(TableLayoutPanel grid, int row, bool initial)
     {
         var lbl = new Label
         {
-            Text = labelText,
             Font = new Font("Segoe UI", 8.8f),
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -757,10 +826,8 @@ public sealed class SettingsForm : Form
 
         grid.Controls.Add(lbl, 0, row);
         grid.Controls.Add(sw, 1, row);
-        return sw;
+        return (lbl, sw);
     }
-
-    public void SelectTab(int index) => SwitchPage(index);
 
     private void SwitchPage(int index)
     {
@@ -770,10 +837,78 @@ public sealed class SettingsForm : Form
         _tabUiBtn.Selected = index == 1;
     }
 
+    private void ApplyLanguage()
+    {
+        var l = _selectedLang;
+        Text = AppStrings.SettingsTitle(l);
+
+        _tabConnBtn.Text = AppStrings.TabConnection(l);
+        _tabUiBtn.Text = AppStrings.TabAppearance(l);
+
+        // Page 1
+        _secCredTitle.Text = AppStrings.SecCredentials(l);
+        _lblMac.Text = AppStrings.LblMac(l);
+        _lblBleAddr.Text = AppStrings.LblBleAddr(l);
+        _bleAddrBox.PlaceholderText = AppStrings.PhAutoFill(l);
+        _lblToken.Text = AppStrings.LblToken(l);
+        _tokenBox.PlaceholderText = AppStrings.PhToken(l);
+        _lblShowPlain.Text = AppStrings.LblShowPlain(l);
+        _hintOffline.Text = AppStrings.HintOffline(l);
+
+        _secQrTitle.Text = AppStrings.SecQrAuth(l);
+        _allDevicesCheck.Text = AppStrings.ChkAllDevices(l);
+        _qrStartBtn.Text = AppStrings.BtnGenQr(l);
+        _copyUrlBtn.Text = AppStrings.BtnCopyUrl(l);
+        if (!_qrHasCustomStatus)
+            _qrStatusLabel.Text = AppStrings.QrInitialTip(l);
+        _applyCloudBtn.Text = AppStrings.BtnApplyDevice(l);
+        _cloudList.Columns[0].Text = AppStrings.ColName(l);
+        _cloudList.Columns[1].Text = AppStrings.ColMac(l);
+        _cloudList.Columns[2].Text = AppStrings.ColToken(l);
+
+        _secScanTitle.Text = AppStrings.SecBleScan(l);
+        if (_bleScanBtn.Enabled)
+            _bleScanBtn.Text = AppStrings.BtnBleScan(l);
+        _bleList.Columns[0].Text = AppStrings.ColMatch(l);
+        _bleList.Columns[1].Text = AppStrings.ColName(l);
+        _bleList.Columns[2].Text = AppStrings.ColBleAddr(l);
+
+        // Page 2
+        _secLookTitle.Text = AppStrings.SecLookAndLang(l);
+        _lblLang.Text = AppStrings.LblLanguage(l);
+        _lblAppTheme.Text = AppStrings.LblAppTheme(l);
+        _lblTbTheme.Text = AppStrings.LblTaskbarTheme(l);
+
+        foreach (var kv in _appThemeBtns) kv.Value.Text = AppStrings.ThemeModeShort(l, kv.Key);
+        foreach (var kv in _tbThemeBtns) kv.Value.Text = AppStrings.ThemeModeShort(l, kv.Key);
+
+        _secTbLayoutTitle.Text = AppStrings.SecTaskbarLayout(l);
+        _lblDisplayMode.Text = AppStrings.LblDisplayMode(l);
+        _modeBtns[TaskbarDisplayMode.DynamicCompact].Text = AppStrings.ModeCShort(l);
+        _modeBtns[TaskbarDisplayMode.FourPortGrid].Text = AppStrings.ModeBShort(l);
+        _modeBtns[TaskbarDisplayMode.PowerBarOnly].Text = AppStrings.ModeAShort(l);
+
+        _lblAnchor.Text = AppStrings.LblAnchor(l);
+        _anchorBtns[TaskbarAnchorSide.TrayLeft].Text = AppStrings.AnchorTrayLeft(l);
+        _anchorBtns[TaskbarAnchorSide.TaskbarLeft].Text = AppStrings.AnchorTaskbarLeft(l);
+
+        _lblOffsetX.Text = AppStrings.LblOffsetX(l);
+        _lblPollSec.Text = AppStrings.LblPollSec(l);
+        _hintDragPoll.Text = AppStrings.HintDragAndPoll(l);
+
+        _secGeneralTitle.Text = AppStrings.SecGeneral(l);
+        _lblShowOverlay.Text = AppStrings.ToggleShowOverlay(l);
+        _lblHideFullscreen.Text = AppStrings.ToggleHideFullscreen(l);
+        _lblAutoStart.Text = AppStrings.ToggleAutoStart(l);
+
+        _saveBtn.Text = AppStrings.BtnSave(l);
+        _cancelBtn.Text = AppStrings.BtnCancel(l);
+    }
+
     private void PreviewThemeLive()
     {
         bool isLight = UiTheme.ResolveIsLight(_selectedThemeMode, forTaskbar: false);
-        _theme = UiTheme.Create(isLight, _selectedAccent);
+        _theme = UiTheme.Create(isLight);
         ApplyTheme(_theme);
     }
 
@@ -815,18 +950,13 @@ public sealed class SettingsForm : Form
         StylePill(_saveBtn);
         StylePill(_cancelBtn);
 
+        foreach (var b in _langBtns.Values) StylePill(b);
         foreach (var b in _appThemeBtns.Values) StylePill(b);
         foreach (var b in _tbThemeBtns.Values) StylePill(b);
+        foreach (var b in _modeBtns.Values) StylePill(b);
+        foreach (var b in _anchorBtns.Values) StylePill(b);
 
-        foreach (var kv in _accentBtns)
-        {
-            var swatch = UiTheme.Create(t.IsLight, kv.Key).Accent;
-            StylePill(kv.Value, swatch);
-            kv.Value.NormalForeColor = swatch;
-            kv.Value.Invalidate();
-        }
-
-        foreach (var sw in new[] { _showTokenToggle, _showOverlayToggle, _hideFullscreenToggle, _autoStartToggle, _mockModeToggle })
+        foreach (var sw in new[] { _showTokenToggle, _showOverlayToggle, _hideFullscreenToggle, _autoStartToggle })
         {
             sw.OnColor = t.Accent;
             sw.OffColor = t.ToggleOffTrack;
@@ -840,11 +970,8 @@ public sealed class SettingsForm : Form
             tb.ForeColor = t.TextPrimary;
         }
 
-        foreach (var cb in new[] { _serverCombo, _displayModeCombo, _anchorCombo })
-        {
-            cb.BackColor = t.InputBg;
-            cb.ForeColor = t.TextPrimary;
-        }
+        _serverCombo.BackColor = t.InputBg;
+        _serverCombo.ForeColor = t.TextPrimary;
 
         foreach (var num in new[] { _offsetNum, _pollNum })
         {
@@ -885,11 +1012,12 @@ public sealed class SettingsForm : Form
         _qrCts = new CancellationTokenSource();
         var ct = _qrCts.Token;
 
+        _qrHasCustomStatus = true;
         _qrStartBtn.Enabled = false;
         _applyCloudBtn.Enabled = false;
         _cloudList.Items.Clear();
         _qrStatusLabel.ForeColor = _theme.Warning;
-        _qrStatusLabel.Text = "正在向小米伺服器請求登入 QR Code…";
+        _qrStatusLabel.Text = AppStrings.QrRequesting(_selectedLang);
 
         try
         {
@@ -910,11 +1038,11 @@ public sealed class SettingsForm : Form
                 catch { }
             }
 
-            _qrStatusLabel.Text = "請用手機米家 App / 小米帳號掃描左側 QR Code 並確認登入…";
+            _qrStatusLabel.Text = AppStrings.QrWaitingScan(_selectedLang);
             await cloud.WaitForQrConfirmationAsync(session.LongPollUrl, TimeSpan.FromMinutes(3), ct);
 
             _qrStatusLabel.ForeColor = _theme.Success;
-            _qrStatusLabel.Text = "登入成功！正在查詢帳號下的酷态科設備與 BLE Token…";
+            _qrStatusLabel.Text = AppStrings.QrQuerying(_selectedLang);
 
             var devices = await cloud.ListDevicesAsync(onlyCuktech: !_allDevicesCheck.Checked, ct);
             _cloudList.Items.Clear();
@@ -930,7 +1058,7 @@ public sealed class SettingsForm : Form
             if (devices.Count == 0)
             {
                 _qrStatusLabel.ForeColor = _theme.Warning;
-                _qrStatusLabel.Text = "未找到酷态科 10 Ultra。請確認區域（通常為 cn）或勾選「含全部裝置」。";
+                _qrStatusLabel.Text = AppStrings.QrNotFound(_selectedLang);
             }
             else
             {
@@ -938,17 +1066,17 @@ public sealed class SettingsForm : Form
                 _applyCloudBtn.Enabled = true;
                 _applyCloudBtn.Selected = true;
                 _qrStatusLabel.ForeColor = _theme.Success;
-                _qrStatusLabel.Text = $"找到 {devices.Count} 台裝置！請點「套用選取的雲端裝置」。";
+                _qrStatusLabel.Text = AppStrings.QrFoundCount(_selectedLang, devices.Count);
             }
         }
         catch (OperationCanceledException)
         {
-            _qrStatusLabel.Text = "已取消掃碼流程。";
+            _qrStatusLabel.Text = AppStrings.QrCanceled(_selectedLang);
         }
         catch (Exception ex)
         {
             _qrStatusLabel.ForeColor = _theme.Danger;
-            _qrStatusLabel.Text = $"取 Token 失敗：{ex.Message}";
+            _qrStatusLabel.Text = AppStrings.QrFailed(_selectedLang, ex.Message);
         }
         finally
         {
@@ -966,8 +1094,9 @@ public sealed class SettingsForm : Form
             _config.Name = d.Name;
             _config.Did = d.Did;
             _config.Model = d.Model;
+            _qrHasCustomStatus = true;
             _qrStatusLabel.ForeColor = _theme.Success;
-            _qrStatusLabel.Text = $"已帶入 {d.Name} ({d.Mac})！請點擊右下角「儲存並套用」立即連線。";
+            _qrStatusLabel.Text = AppStrings.QrApplied(_selectedLang, d.Name, d.Mac);
         }
     }
 
@@ -978,7 +1107,7 @@ public sealed class SettingsForm : Form
         var ct = _scanCts.Token;
 
         _bleScanBtn.Enabled = false;
-        _bleScanBtn.Text = "掃描中 (6 秒)…";
+        _bleScanBtn.Text = AppStrings.BtnBleScanning(_selectedLang);
         _bleList.Items.Clear();
 
         try
@@ -998,20 +1127,20 @@ public sealed class SettingsForm : Form
             if (found.Count == 0)
             {
                 var empty = new ListViewItem("-");
-                empty.SubItems.Add("未掃描到 0xFE95 裝置（可能正被米家 App 佔用）");
+                empty.SubItems.Add(AppStrings.BleNoneFound(_selectedLang));
                 _bleList.Items.Add(empty);
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"藍牙掃描失敗：{ex.Message}", "錯誤", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, AppStrings.BleScanErrorTitle(_selectedLang), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
             if (!IsDisposed)
             {
-                _bleScanBtn.Text = "掃描附近 0xFE95 充電器 (6 秒)";
+                _bleScanBtn.Text = AppStrings.BtnBleScan(_selectedLang);
                 _bleScanBtn.Enabled = true;
             }
         }
@@ -1023,7 +1152,7 @@ public sealed class SettingsForm : Form
         string bleAddr = string.IsNullOrWhiteSpace(_bleAddrBox.Text) ? "" : ChargerCodecs.NormalizeMac(_bleAddrBox.Text);
         string token = _tokenBox.Text.Trim();
 
-        if (!_mockModeToggle.Checked && !string.IsNullOrEmpty(token))
+        if (!string.IsNullOrEmpty(token))
         {
             try
             {
@@ -1031,7 +1160,7 @@ public sealed class SettingsForm : Form
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"Token 格式不正確：{ex.Message}", "格式錯誤", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, ex.Message, AppStrings.InvalidTokenTitle(_selectedLang), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
         }
@@ -1040,16 +1169,15 @@ public sealed class SettingsForm : Form
         _config.BleAddress = bleAddr;
         _config.Token = token;
         _config.CloudServer = GetSelectedServerCode();
+        _config.Language = _selectedLang;
         _config.ThemeMode = _selectedThemeMode;
         _config.TaskbarThemeMode = _selectedTaskbarThemeMode;
-        _config.AccentPreset = _selectedAccent;
-        _config.DisplayMode = (TaskbarDisplayMode)_displayModeCombo.SelectedIndex;
-        _config.AnchorSide = (TaskbarAnchorSide)_anchorCombo.SelectedIndex;
+        _config.DisplayMode = _selectedDisplayMode;
+        _config.AnchorSide = _selectedAnchorSide;
         _config.OffsetX = (int)_offsetNum.Value;
         _config.PollIntervalSeconds = (int)_pollNum.Value;
         _config.ShowTaskbarOverlay = _showOverlayToggle.Checked;
         _config.HideInFullscreen = _hideFullscreenToggle.Checked;
-        _config.MockMode = _mockModeToggle.Checked;
 
         try { TaskbarHelper.SetAutoStart(_autoStartToggle.Checked); } catch { }
 

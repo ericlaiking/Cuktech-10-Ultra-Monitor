@@ -104,12 +104,19 @@ public class FluentCard : Panel
 }
 
 /// <summary>
-/// Modern Windows 11 pill toggle switch with crisp anti-aliased rendering against true opaque parent backdrop.
+/// Modern Windows 11 pill toggle switch with smooth EaseOutCubic thumb glide and track color blend.
 /// </summary>
 public sealed class FluentToggleSwitch : Control
 {
+    private const float AnimDurationSec = 0.14f;
+
     private bool _checked;
     private bool _hovered;
+    private float _thumbPos; // 0 = OFF, 1 = ON
+    private float _animStartPos;
+    private float _animElapsed = AnimDurationSec;
+    private long _lastTicks;
+    private readonly System.Windows.Forms.Timer _animTimer;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool Checked
@@ -119,6 +126,18 @@ public sealed class FluentToggleSwitch : Control
         {
             if (_checked == value) return;
             _checked = value;
+            if (IsHandleCreated && Visible)
+            {
+                _animStartPos = _thumbPos;
+                _animElapsed = 0f;
+                _lastTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                _animTimer.Start();
+            }
+            else
+            {
+                _thumbPos = value ? 1f : 0f;
+                _animElapsed = AnimDurationSec;
+            }
             Invalidate();
         }
     }
@@ -137,6 +156,38 @@ public sealed class FluentToggleSwitch : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Size = new Size(38, 20);
         Cursor = Cursors.Hand;
+        _animTimer = new System.Windows.Forms.Timer { Interval = 10 };
+        _animTimer.Tick += (_, _) => StepToggleAnimation();
+    }
+
+    public void SetCheckedImmediate(bool value)
+    {
+        _checked = value;
+        _thumbPos = value ? 1f : 0f;
+        _animElapsed = AnimDurationSec;
+        _animTimer.Stop();
+        Invalidate();
+    }
+
+    private void StepToggleAnimation()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        float dt = Math.Clamp((float)(now - _lastTicks) / System.Diagnostics.Stopwatch.Frequency, 0.001f, 0.05f);
+        _lastTicks = now;
+
+        _animElapsed = Math.Min(AnimDurationSec, _animElapsed + dt);
+        float t = _animElapsed / AnimDurationSec;
+        float inv = 1f - t;
+        float eased = 1f - inv * inv * inv;
+        float target = _checked ? 1f : 0f;
+        _thumbPos = _animStartPos + (target - _animStartPos) * eased;
+
+        if (_animElapsed >= AnimDurationSec)
+        {
+            _thumbPos = target;
+            _animTimer.Stop();
+        }
+        Invalidate();
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
@@ -145,8 +196,7 @@ public sealed class FluentToggleSwitch : Control
     protected override void OnClick(EventArgs e)
     {
         if (!Enabled) return;
-        _checked = !_checked;
-        Invalidate();
+        Checked = !Checked;
         ToggledByUser?.Invoke(this, EventArgs.Empty);
         base.OnClick(e);
     }
@@ -157,6 +207,12 @@ public sealed class FluentToggleSwitch : Control
         e.Graphics.FillRectangle(b, ClientRectangle);
     }
 
+    private static Color LerpColor(Color a, Color b, float t) => Color.FromArgb(
+        (int)Math.Round(a.A + (b.A - a.A) * t),
+        (int)Math.Round(a.R + (b.R - a.R) * t),
+        (int)Math.Round(a.G + (b.G - a.G) * t),
+        (int)Math.Round(a.B + (b.B - a.B) * t));
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -166,7 +222,7 @@ public sealed class FluentToggleSwitch : Control
         var trackRect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
         float radius = trackRect.Height / 2f;
 
-        Color trackColor = _checked ? OnColor : OffColor;
+        Color trackColor = LerpColor(OffColor, OnColor, _thumbPos);
         if (!Enabled)
             trackColor = Color.FromArgb(110, trackColor);
         else if (_hovered)
@@ -178,12 +234,20 @@ public sealed class FluentToggleSwitch : Control
 
         float pad = Math.Max(2.5f, trackRect.Height * 0.16f);
         float thumbDia = trackRect.Height - pad * 2f;
-        float thumbX = _checked ? (trackRect.Right - pad - thumbDia) : (trackRect.Left + pad);
+        float minX = trackRect.Left + pad;
+        float maxX = trackRect.Right - pad - thumbDia;
+        float thumbX = minX + (maxX - minX) * _thumbPos;
         float thumbY = trackRect.Top + pad;
 
         Color thumb = Enabled ? ThumbColor : Color.FromArgb(180, ThumbColor);
         using (var tb = new SolidBrush(thumb))
             g.FillEllipse(tb, thumbX, thumbY, thumbDia, thumbDia);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _animTimer.Dispose();
+        base.Dispose(disposing);
     }
 }
 
