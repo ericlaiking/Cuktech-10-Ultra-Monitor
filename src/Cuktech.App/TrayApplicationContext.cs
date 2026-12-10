@@ -115,8 +115,9 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _overlay.LeftClicked += OnOverlayLeftClicked;
         _overlay.RightClicked += pt => _contextMenu.Show(pt);
-        _overlay.OffsetAdjusted += newOffset =>
+        _overlay.PlacementAdjusted += (targetMonitor, newOffset) =>
         {
+            _manager.Config.TargetMonitor = targetMonitor;
             _manager.Config.OffsetX = newOffset;
             ConfigStore.Save(_manager.Config);
         };
@@ -198,10 +199,12 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        var geom = TaskbarHelper.GetTaskbarGeometry();
-        var anchor = _overlay.Visible
+        // If the overlay is visible on the primary monitor, anchor above it;
+        // if it's hidden or parked on a secondary monitor, anchor near the primary tray icon that was clicked.
+        var primaryGeom = TaskbarHelper.GetTaskbarGeometry();
+        var anchor = _overlay.Visible && _overlay.IsOnPrimaryMonitor
             ? _overlay.GetAnchorScreenBounds()
-            : new Rectangle(geom.TrayRect.Left, geom.TaskbarRect.Top, 120, geom.TaskbarRect.Height);
+            : new Rectangle(primaryGeom.TrayRect.Left, primaryGeom.TaskbarRect.Top, 120, primaryGeom.TaskbarRect.Height);
         _flyout.ShowAnchoredAbove(anchor);
     }
 
@@ -292,11 +295,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             : $"CUKTECH 10 Ultra\n{_manager.StatusMessage}";
         _trayIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
 
-        var theme = UiTheme.Create(_manager.Config, forTaskbar: true);
-        Color trayBg = snap.TotalPowerW > 0.05 ? theme.GetPowerColor(snap.TotalPowerW) : Color.FromArgb(51, 65, 85);
         var newIcon = snap.Connected
-            ? RenderTrayIcon(snap, trayBg)
-            : (_appIcon is not null ? (Icon)_appIcon.Clone() : RenderTrayIcon(snap, trayBg));
+            ? RenderTrayIcon(snap)
+            : (_appIcon is not null ? (Icon)_appIcon.Clone() : RenderTrayIcon(snap));
 
         var oldIcon = _currentTrayIcon;
         _currentTrayIcon = newIcon;
@@ -304,32 +305,166 @@ public sealed class TrayApplicationContext : ApplicationContext
         oldIcon?.Dispose();
     }
 
-    private static Icon RenderTrayIcon(ChargerStateSnapshot snap, Color accentColor)
+    public static Color GetTrayBadgeColor(double watts, bool connected)
     {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
+        if (!connected || watts <= 0.05)
+            return Color.FromArgb(51, 65, 85);      // Deep slate (#334155) — crisp on both light & dark taskbars
+
+        return watts switch
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            g.Clear(Color.Transparent);
+            >= 80.0 => Color.FromArgb(220, 38, 38), // Vibrant coral-red (#DC2626)
+            >= 40.0 => Color.FromArgb(217, 119, 6), // Deep amber-orange (#D97706)
+            >= 12.0 => Color.FromArgb(5, 150, 105), // Deep emerald (#059669)
+            _ => Color.FromArgb(2, 132, 199)        // CUKTECH blue (#0284C7)
+        };
+    }
 
-            Color bg = snap.Connected && snap.TotalPowerW > 0.05
-                ? accentColor
-                : Color.FromArgb(51, 65, 85);
+    public static Bitmap RenderTrayBadgeBitmap(double totalPowerW, bool connected, int size)
+    {
+        int sz = Math.Clamp(size, 16, 64);
+        var bmp = new Bitmap(sz, sz, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        bmp.SetResolution(96f, 96f);
 
-            using var bgBrush = new SolidBrush(bg);
-            g.FillEllipse(bgBrush, 1, 1, 30, 30);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.Clear(Color.Transparent);
 
-            string text = snap.Connected
-                ? (snap.TotalPowerW >= 100 ? $"{(int)Math.Round(snap.TotalPowerW)}" : $"{Math.Round(snap.TotalPowerW):0}")
-                : "⚡";
-
-            float fontSize = text.Length >= 3 ? 9.5f : (text.Length == 2 ? 11.5f : 13f);
-            using var f = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
-            using var tb = new SolidBrush(Color.White);
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(text, f, tb, new RectangleF(0, 1, 32, 31), sf);
+        // Full-bleed rounded square (squircle) maximizing digit area inside system tray cell
+        float radius = Math.Max(2.8f, sz * 0.22f);
+        var rect = new RectangleF(0.25f, 0.25f, sz - 0.5f, sz - 0.5f);
+        using var bgPath = FluentGraphics.CreateRoundedRect(rect, radius);
+        using (var bgBrush = new SolidBrush(GetTrayBadgeColor(totalPowerW, connected)))
+        {
+            g.FillPath(bgBrush, bgPath);
         }
+
+        // Subtle inner rim for crisp edge separation on matching dark/light taskbars
+        using (var rimPath = FluentGraphics.CreateRoundedRect(new RectangleF(0.5f, 0.5f, sz - 1f, sz - 1f), Math.Max(2.2f, radius - 0.4f)))
+        using (var rimPen = new Pen(Color.FromArgb(46, 255, 255, 255), 1f))
+        {
+            g.DrawPath(rimPen, rimPath);
+        }
+
+        string text = connected
+            ? $"{Math.Clamp((int)Math.Round(totalPowerW), 0, 999)}"
+            : "⚡";
+
+        float fontPx = text.Length switch
+        {
+            >= 3 => sz * 0.64f,
+            2 => sz * 0.70f,
+            _ => sz * 0.78f
+        };
+
+        string fontFamily = text.Length >= 3 ? "Bahnschrift Condensed" : "Segoe UI";
+
+        // Render text onto an isolated 96-DPI scratch bitmap and measure its EXACT ink pixel bounds.
+        // This guarantees pixel-perfect horizontal & vertical centering on any Windows DPI (100%/125%/150%/200%).
+        int scratchSz = sz * 2;
+        using var textBmp = new Bitmap(scratchSz, scratchSz, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        textBmp.SetResolution(96f, 96f);
+
+        using (var tg = Graphics.FromImage(textBmp))
+        {
+            tg.Clear(Color.Transparent);
+            tg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            using var font = new Font(fontFamily, fontPx, FontStyle.Bold, GraphicsUnit.Pixel);
+            using var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip
+            };
+            using var textBrush = new SolidBrush(Color.White);
+            tg.DrawString(text, font, textBrush, 4f, 4f, sf);
+        }
+
+        var inkRect = FindOpaqueInkBounds(textBmp, alphaThreshold: 28);
+        if (!inkRect.IsEmpty)
+        {
+            int maxW = sz - Math.Max(2, (int)Math.Round(sz * 0.12));
+            int maxH = sz - Math.Max(2, (int)Math.Round(sz * 0.14));
+
+            float scaleX = inkRect.Width > maxW ? maxW / (float)inkRect.Width : 1f;
+            float scaleY = inkRect.Height > maxH ? maxH / (float)inkRect.Height : 1f;
+
+            if (scaleX >= 0.999f && scaleY >= 0.999f)
+            {
+                // Exact 1:1 integer pixel copy — zero resampling blur and dead-center alignment
+                int dstX = (sz - inkRect.Width) / 2;
+                int dstY = (sz - inkRect.Height) / 2;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(
+                    textBmp,
+                    new Rectangle(dstX, dstY, inkRect.Width, inkRect.Height),
+                    inkRect,
+                    GraphicsUnit.Pixel);
+            }
+            else
+            {
+                float dstW = inkRect.Width * scaleX;
+                float dstH = inkRect.Height * scaleY;
+                float dstX = (sz - dstW) / 2f;
+                float dstY = (sz - dstH) / 2f;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(
+                    textBmp,
+                    new RectangleF(dstX, dstY, dstW, dstH),
+                    inkRect,
+                    GraphicsUnit.Pixel);
+            }
+        }
+
+        return bmp;
+    }
+
+    private static Rectangle FindOpaqueInkBounds(Bitmap bmp, byte alphaThreshold)
+    {
+        int w = bmp.Width;
+        int h = bmp.Height;
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+
+        var data = bmp.LockBits(
+            new Rectangle(0, 0, w, h),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = data.Stride;
+            byte[] buf = new byte[stride * h];
+            Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < w; x++)
+                {
+                    if (buf[row + x * 4 + 3] >= alphaThreshold)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
+
+        return maxX < minX || maxY < minY
+            ? Rectangle.Empty
+            : Rectangle.FromLTRB(minX, minY, maxX + 1, maxY + 1);
+    }
+
+    private static Icon RenderTrayIcon(ChargerStateSnapshot snap)
+    {
+        var smallSz = SystemInformation.SmallIconSize;
+        int sz = Math.Clamp(Math.Max(smallSz.Width, smallSz.Height), 16, 48);
+        using var bmp = RenderTrayBadgeBitmap(snap.TotalPowerW, snap.Connected, sz);
 
         IntPtr hIcon = bmp.GetHicon();
         try

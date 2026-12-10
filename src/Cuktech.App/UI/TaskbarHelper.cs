@@ -6,6 +6,9 @@ using Microsoft.Win32;
 namespace Cuktech.App.UI;
 
 public readonly record struct TaskbarGeometry(
+    IntPtr Handle,
+    string DeviceName,
+    bool IsPrimary,
     Rectangle TaskbarRect,
     Rectangle TrayRect,
     int AvailableGapWidth,
@@ -119,6 +122,11 @@ public static class TaskbarHelper
         QUNS_APP = 7
     }
 
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
 
@@ -200,6 +208,131 @@ public static class TaskbarHelper
     private static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns);
 
     public static IntPtr GetTaskbarHandle() => FindWindow("Shell_TrayWnd", null);
+
+    public static IReadOnlyList<TaskbarGeometry> GetAllTaskbars()
+    {
+        var results = new List<TaskbarGeometry>(4);
+        var clsBuf = new StringBuilder(64);
+
+        EnumWindows((hwnd, _) =>
+        {
+            clsBuf.Clear();
+            int len = GetClassName(hwnd, clsBuf, clsBuf.Capacity);
+            if (len <= 0) return true;
+
+            string cls = clsBuf.ToString();
+            bool isPrimary = cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase);
+            bool isSecondary = !isPrimary && cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
+            if (!isPrimary && !isSecondary)
+                return true;
+
+            if (!GetWindowRect(hwnd, out var tbR))
+                return true;
+
+            var taskbarRect = tbR.ToRectangle();
+            if (taskbarRect.Width <= 0 || taskbarRect.Height <= 0)
+                return true;
+
+            results.Add(BuildTaskbarGeometry(hwnd, isPrimary, taskbarRect));
+            return true;
+        }, IntPtr.Zero);
+
+        // Sort primary first, then left-to-right for deterministic fallback ordering
+        results.Sort((a, b) =>
+        {
+            int p = b.IsPrimary.CompareTo(a.IsPrimary);
+            return p != 0 ? p : a.TaskbarRect.Left.CompareTo(b.TaskbarRect.Left);
+        });
+
+        return results;
+    }
+
+    private static TaskbarGeometry BuildTaskbarGeometry(IntPtr taskbarHwnd, bool isPrimary, Rectangle taskbarRect)
+    {
+        Screen screen;
+        try
+        {
+            screen = Screen.FromHandle(taskbarHwnd);
+        }
+        catch
+        {
+            screen = Screen.FromPoint(new Point(
+                taskbarRect.Left + taskbarRect.Width / 2,
+                taskbarRect.Top + taskbarRect.Height / 2));
+        }
+
+        var screenBounds = screen.Bounds;
+        bool isHorizontalBottom = taskbarRect.Width > taskbarRect.Height && taskbarRect.Bottom >= screenBounds.Bottom - 4;
+        bool isAutoHidden = taskbarRect.Top >= screenBounds.Bottom - 4 || taskbarRect.Height <= 4;
+        float scale = Math.Clamp(Math.Max(40, taskbarRect.Height) / 48.0f, 0.9f, 2.0f);
+
+        Rectangle trayRect;
+        if (isPrimary)
+        {
+            IntPtr trayHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "TrayNotifyWnd", null);
+            trayRect = trayHwnd != IntPtr.Zero && GetWindowRect(trayHwnd, out var trR)
+                ? trR.ToRectangle()
+                : new Rectangle(taskbarRect.Right - (int)Math.Round(200 * scale), taskbarRect.Top, (int)Math.Round(200 * scale), taskbarRect.Height);
+        }
+        else
+        {
+            // Secondary monitor taskbars on Windows 11 have no TrayNotifyWnd;
+            // probe for a child clock window, or reserve the standard Win11 secondary clock width on the right edge.
+            IntPtr clockHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "ClockButton", null);
+            if (clockHwnd == IntPtr.Zero)
+                clockHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "TrayClockWClass", null);
+
+            if (clockHwnd != IntPtr.Zero && GetWindowRect(clockHwnd, out var clkR) && clkR.Right > clkR.Left)
+            {
+                trayRect = clkR.ToRectangle();
+            }
+            else
+            {
+                int clockReserve = (int)Math.Round(86 * scale);
+                trayRect = new Rectangle(
+                    Math.Max(taskbarRect.Left, taskbarRect.Right - clockReserve),
+                    taskbarRect.Top,
+                    Math.Min(clockReserve, taskbarRect.Width),
+                    taskbarRect.Height);
+            }
+        }
+
+        int approxIconRightEdge = taskbarRect.Left + (int)(taskbarRect.Width * 0.62);
+        int gap = Math.Max(220, trayRect.Left - approxIconRightEdge);
+
+        return new TaskbarGeometry(
+            taskbarHwnd,
+            screen.DeviceName,
+            isPrimary,
+            taskbarRect,
+            trayRect,
+            gap,
+            isHorizontalBottom,
+            isAutoHidden);
+    }
+
+    public static TaskbarGeometry? FindTaskbarForPoint(Point screenPoint)
+    {
+        var all = GetAllTaskbars();
+        if (all.Count == 0)
+            return null;
+
+        var screen = Screen.FromPoint(screenPoint);
+        foreach (var tb in all)
+        {
+            if (string.Equals(tb.DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase))
+                return tb;
+        }
+
+        // Fallback: check if any taskbar's own screen bounds contain the point
+        foreach (var tb in all)
+        {
+            if (tb.TaskbarRect.Contains(screenPoint))
+                return tb;
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Embeds <paramref name="overlayHwnd"/> as a native WS_CHILD | WS_EX_LAYERED child of Shell_TrayWnd.
@@ -298,11 +431,11 @@ public static class TaskbarHelper
     /// Windows 11 Tray Overflow (^), Start Menu, Quick Settings, or Flyout popups.
     /// Does NOTHING when already above Shell_TrayWnd (zero Z-order flicker).
     /// </summary>
-    public static void EnsureAboveTaskbarOnly(IntPtr overlayHwnd)
+    public static void EnsureAboveTaskbarOnly(IntPtr overlayHwnd, IntPtr targetTaskbarHwnd = default)
     {
         if (overlayHwnd == IntPtr.Zero) return;
 
-        IntPtr taskbarHwnd = GetTaskbarHandle();
+        IntPtr taskbarHwnd = targetTaskbarHwnd != IntPtr.Zero ? targetTaskbarHwnd : GetTaskbarHandle();
         if (taskbarHwnd == IntPtr.Zero) return;
 
         // Already above Shell_TrayWnd -> don't touch Z-order at all so tray overflow/menus never flicker!
@@ -379,33 +512,36 @@ public static class TaskbarHelper
         return IsLightTaskbar();
     }
 
-    public static TaskbarGeometry GetTaskbarGeometry()
+    public static TaskbarGeometry GetTaskbarGeometry(string? preferredDeviceName = null)
     {
-        var screen = Screen.PrimaryScreen ?? Screen.AllScreens[0];
-        var screenBounds = screen.Bounds;
-
-        IntPtr taskbarHwnd = GetTaskbarHandle();
-        if (taskbarHwnd == IntPtr.Zero || !GetWindowRect(taskbarHwnd, out var tbRect))
+        var all = GetAllTaskbars();
+        if (all.Count > 0)
         {
-            int fallbackH = 48;
-            var tb = new Rectangle(screenBounds.Left, screenBounds.Bottom - fallbackH, screenBounds.Width, fallbackH);
-            var tr = new Rectangle(screenBounds.Right - 220, tb.Top, 220, fallbackH);
-            return new TaskbarGeometry(tb, tr, 400, true, false);
+            if (!string.IsNullOrWhiteSpace(preferredDeviceName))
+            {
+                foreach (var tb in all)
+                {
+                    if (string.Equals(tb.DeviceName, preferredDeviceName, StringComparison.OrdinalIgnoreCase))
+                        return tb;
+                }
+            }
+
+            foreach (var tb in all)
+            {
+                if (tb.IsPrimary)
+                    return tb;
+            }
+
+            return all[0];
         }
 
-        var taskbarRect = tbRect.ToRectangle();
-        bool isHorizontalBottom = taskbarRect.Width > taskbarRect.Height && taskbarRect.Bottom >= screenBounds.Bottom - 4;
-        bool isAutoHidden = taskbarRect.Top >= screenBounds.Bottom - 4 || taskbarRect.Height <= 4;
-
-        IntPtr trayHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "TrayNotifyWnd", null);
-        Rectangle trayRect = trayHwnd != IntPtr.Zero && GetWindowRect(trayHwnd, out var trR)
-            ? trR.ToRectangle()
-            : new Rectangle(taskbarRect.Right - 200, taskbarRect.Top, 200, taskbarRect.Height);
-
-        int approxIconRightEdge = taskbarRect.Left + (int)(taskbarRect.Width * 0.62);
-        int gap = Math.Max(220, trayRect.Left - approxIconRightEdge);
-
-        return new TaskbarGeometry(taskbarRect, trayRect, gap, isHorizontalBottom, isAutoHidden);
+        // Fallback when running in a headless/sandbox session without Explorer taskbar
+        var screen = Screen.PrimaryScreen ?? Screen.AllScreens[0];
+        var screenBounds = screen.Bounds;
+        int fallbackH = 48;
+        var fallbackTb = new Rectangle(screenBounds.Left, screenBounds.Bottom - fallbackH, screenBounds.Width, fallbackH);
+        var fallbackTr = new Rectangle(screenBounds.Right - 220, fallbackTb.Top, 220, fallbackH);
+        return new TaskbarGeometry(IntPtr.Zero, screen.DeviceName, true, fallbackTb, fallbackTr, 400, true, false);
     }
 
     private static bool IsWindowsShellWindow(IntPtr hwnd)
@@ -435,7 +571,7 @@ public static class TaskbarHelper
         return false;
     }
 
-    public static bool IsFullscreenAppActive()
+    public static bool IsFullscreenAppActive(string? targetDeviceName = null)
     {
         try
         {
@@ -466,12 +602,18 @@ public static class TaskbarHelper
             if (GetWindowRect(fg, out var r))
             {
                 var fgRect = r.ToRectangle();
-                var primary = Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
-                if (!primary.IsEmpty &&
-                    fgRect.Left <= primary.Left &&
-                    fgRect.Top <= primary.Top &&
-                    fgRect.Right >= primary.Right &&
-                    fgRect.Bottom >= primary.Bottom)
+                Screen? targetScreen = null;
+                if (!string.IsNullOrWhiteSpace(targetDeviceName))
+                {
+                    targetScreen = Screen.AllScreens.FirstOrDefault(s =>
+                        string.Equals(s.DeviceName, targetDeviceName, StringComparison.OrdinalIgnoreCase));
+                }
+                var monitorBounds = (targetScreen ?? Screen.PrimaryScreen)?.Bounds ?? Rectangle.Empty;
+                if (!monitorBounds.IsEmpty &&
+                    fgRect.Left <= monitorBounds.Left &&
+                    fgRect.Top <= monitorBounds.Top &&
+                    fgRect.Right >= monitorBounds.Right &&
+                    fgRect.Bottom >= monitorBounds.Bottom)
                 {
                     return true;
                 }

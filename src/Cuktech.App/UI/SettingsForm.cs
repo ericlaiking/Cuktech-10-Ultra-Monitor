@@ -628,8 +628,8 @@ public sealed class SettingsForm : Form
         {
             Width = 76,
             Minimum = 0,
-            Maximum = 800,
-            Value = Math.Clamp(config.OffsetX, 0, 800),
+            Maximum = 3840,
+            Value = Math.Clamp(config.OffsetX, 0, 3840),
             Margin = new Padding(0, 0, 24, 0)
         };
         _lblPollSec = new Label

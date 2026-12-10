@@ -155,7 +155,7 @@ public static class AppStrings
     public static string AnchorTaskbarLeft(UiLanguage l) => T(l, "工作列左側", "Left of Taskbar");
     public static string LblOffsetX(UiLanguage l) => T(l, "水平偏移 (px)", "Offset X (px)");
     public static string LblPollSec(UiLanguage l) => T(l, "輪詢週期 (秒)", "Poll Interval (s)");
-    public static string HintDragAndPoll(UiLanguage l) => T(l, "按住 Alt + 拖曳看板可微調位置；輪詢設 0 為純推送。", "Alt + Drag widget to adjust offset; set Poll = 0 for push-only.");
+    public static string HintDragAndPoll(UiLanguage l) => T(l, "按住 Alt + 拖曳看板可調整位置或移至副螢幕工作列；輪詢設 0 為純推送。", "Alt + Drag widget to move or drag onto another monitor's taskbar; Poll = 0 for push-only.");
 
     public static string SecGeneral(UiLanguage l) => T(l, "一般選項", "General");
     public static string ToggleShowOverlay(UiLanguage l) => T(l, "顯示工作列即時看板", "Show taskbar real-time widget");

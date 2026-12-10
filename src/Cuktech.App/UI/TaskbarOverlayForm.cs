@@ -47,8 +47,7 @@ public sealed class TaskbarOverlayForm : Form
     private Rectangle _lastScreenBounds = Rectangle.Empty;
 
     private bool _isDraggingOffset;
-    private int _dragStartScreenX;
-    private int _dragStartOffsetX;
+    private float _dragGrabRatio = 0.5f;
 
     // Persistent UxTheme + GDI HFONT cache (zero per-frame handle churn during animation)
     private IntPtr _sharedTheme;
@@ -60,7 +59,9 @@ public sealed class TaskbarOverlayForm : Form
 
     public event Action<Rectangle>? LeftClicked;
     public event Action<Point>? RightClicked;
-    public event Action<int>? OffsetAdjusted;
+    public event Action<string, int>? PlacementAdjusted;
+
+    public bool IsOnPrimaryMonitor => _lastGeom.IsPrimary;
 
     protected override CreateParams CreateParams
     {
@@ -81,7 +82,7 @@ public sealed class TaskbarOverlayForm : Form
         if (!_lastScreenBounds.IsEmpty)
             return _lastScreenBounds;
 
-        var geom = TaskbarHelper.GetTaskbarGeometry();
+        var geom = TaskbarHelper.GetTaskbarGeometry(_manager.Config.TargetMonitor);
         int w = Math.Max(80, (int)Math.Round(_currentWidth));
         int h = Math.Max(34, _currentHeight);
         int y = geom.TaskbarRect.Top + (geom.TaskbarRect.Height - h) / 2;
@@ -99,7 +100,7 @@ public sealed class TaskbarOverlayForm : Form
         _phase = manager.Phase;
         _statusMessage = manager.StatusMessage;
         _osLightTaskbar = TaskbarHelper.IsLightTaskbar();
-        _lastGeom = TaskbarHelper.GetTaskbarGeometry();
+        _lastGeom = TaskbarHelper.GetTaskbarGeometry(_manager.Config.TargetMonitor);
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -112,6 +113,7 @@ public sealed class TaskbarOverlayForm : Form
         MouseDown += OnOverlayMouseDown;
         MouseMove += OnOverlayMouseMove;
         MouseUp += OnOverlayMouseUp;
+        MouseCaptureChanged += OnOverlayMouseCaptureChanged;
 
         _syncTimer = new System.Windows.Forms.Timer { Interval = 150 };
         _syncTimer.Tick += (_, _) => SyncWithTaskbar();
@@ -127,12 +129,12 @@ public sealed class TaskbarOverlayForm : Form
         if (_sharedTheme != IntPtr.Zero)
             CrispLayeredCanvas.CloseSharedTheme(_sharedTheme);
         _sharedTheme = CrispLayeredCanvas.OpenSharedTheme(Handle);
-        TryAttachToTaskbar();
+        TryAttachToTaskbar(_lastGeom.Handle);
     }
 
-    private bool TryAttachToTaskbar()
+    private bool TryAttachToTaskbar(IntPtr targetTaskbarHwnd)
     {
-        IntPtr tb = TaskbarHelper.GetTaskbarHandle();
+        IntPtr tb = targetTaskbarHwnd != IntPtr.Zero ? targetTaskbarHwnd : TaskbarHelper.GetTaskbarHandle();
         if (tb == IntPtr.Zero)
             return false;
 
@@ -162,9 +164,10 @@ public sealed class TaskbarOverlayForm : Form
         if (e.Button == MouseButtons.Left && (ModifierKeys & Keys.Alt) == Keys.Alt)
         {
             _isDraggingOffset = true;
-            _dragStartScreenX = Cursor.Position.X;
-            _dragStartOffsetX = _manager.Config.OffsetX;
+            var bounds = GetAnchorScreenBounds();
+            _dragGrabRatio = Math.Clamp((Cursor.Position.X - bounds.Left) / (float)Math.Max(1, bounds.Width), 0.05f, 0.95f);
             Capture = true;
+            Cursor = Cursors.SizeAll;
             return;
         }
 
@@ -177,10 +180,59 @@ public sealed class TaskbarOverlayForm : Form
     private void OnOverlayMouseMove(object? sender, MouseEventArgs e)
     {
         if (!_isDraggingOffset) return;
-        int dx = Cursor.Position.X - _dragStartScreenX;
-        int sign = _manager.Config.AnchorSide == TaskbarAnchorSide.TrayLeft ? -1 : 1;
-        int newOffset = Math.Clamp(_dragStartOffsetX + dx * sign, 0, 800);
-        if (newOffset != _manager.Config.OffsetX)
+
+        if ((MouseButtons & MouseButtons.Left) == 0)
+        {
+            FinishDrag();
+            return;
+        }
+
+        Point cursorPt = Cursor.Position;
+        var targetGeomOpt = TaskbarHelper.FindTaskbarForPoint(cursorPt);
+        if (!targetGeomOpt.HasValue)
+            return;
+
+        var geom = targetGeomOpt.Value;
+        bool switchedMonitor = geom.Handle != _attachedTaskbarHwnd ||
+                               !string.Equals(_lastGeom.DeviceName, geom.DeviceName, StringComparison.OrdinalIgnoreCase);
+
+        if (switchedMonitor)
+        {
+            _lastGeom = geom;
+            _manager.Config.TargetMonitor = geom.IsPrimary ? "" : geom.DeviceName;
+            TryAttachToTaskbar(geom.Handle);
+            if (!Capture)
+                Capture = true;
+
+            // Immediately adapt height & width to target monitor's DPI scaling
+            var layout = ComputeLayout();
+            _currentHeight = layout.Height;
+            _currentWidth = layout.Width;
+            _animStartWidth = layout.Width;
+            _targetWidth = layout.Width;
+            _widthAnimElapsed = WidthAnimDurationSec;
+        }
+
+        int w = Math.Max(80, (int)Math.Round(_currentWidth));
+        int grabOffsetX = (int)Math.Round(_dragGrabRatio * w);
+        int desiredLeft = cursorPt.X - grabOffsetX;
+        int minLeft = _lastGeom.TaskbarRect.Left + 2;
+        int maxLeft = Math.Max(minLeft, _lastGeom.TaskbarRect.Right - w - 2);
+        int clampedLeft = Math.Clamp(desiredLeft, minLeft, maxLeft);
+
+        int newOffset;
+        if (_manager.Config.AnchorSide == TaskbarAnchorSide.TrayLeft)
+        {
+            int maxOffset = Math.Max(0, _lastGeom.TrayRect.Left - minLeft - w);
+            newOffset = Math.Clamp(_lastGeom.TrayRect.Left - clampedLeft - w, 0, maxOffset);
+        }
+        else
+        {
+            int maxOffset = Math.Max(0, maxLeft - _lastGeom.TaskbarRect.Left);
+            newOffset = Math.Clamp(clampedLeft - _lastGeom.TaskbarRect.Left, 0, maxOffset);
+        }
+
+        if (switchedMonitor || newOffset != _manager.Config.OffsetX)
         {
             _manager.Config.OffsetX = newOffset;
             PaintLayeredFrame();
@@ -190,11 +242,22 @@ public sealed class TaskbarOverlayForm : Form
     private void OnOverlayMouseUp(object? sender, MouseEventArgs e)
     {
         if (_isDraggingOffset)
-        {
-            _isDraggingOffset = false;
-            Capture = false;
-            OffsetAdjusted?.Invoke(_manager.Config.OffsetX);
-        }
+            FinishDrag();
+    }
+
+    private void OnOverlayMouseCaptureChanged(object? sender, EventArgs e)
+    {
+        if (_isDraggingOffset && (MouseButtons & MouseButtons.Left) == 0)
+            FinishDrag();
+    }
+
+    private void FinishDrag()
+    {
+        if (!_isDraggingOffset) return;
+        _isDraggingOffset = false;
+        Capture = false;
+        Cursor = Cursors.Default;
+        PlacementAdjusted?.Invoke(_manager.Config.TargetMonitor, _manager.Config.OffsetX);
     }
 
     public void UpdateState(ChargerStateSnapshot state, ConnectionPhase phase, string statusMessage)
@@ -235,16 +298,16 @@ public sealed class TaskbarOverlayForm : Form
 
     private void SyncWithTaskbar(bool forceRedraw = false)
     {
-        if (IsDisposed) return;
+        if (IsDisposed || _isDraggingOffset) return;
 
         bool shouldShow = _manager.Config.ShowTaskbarOverlay;
-        var geom = TaskbarHelper.GetTaskbarGeometry();
+        var geom = TaskbarHelper.GetTaskbarGeometry(_manager.Config.TargetMonitor);
         bool lightTb = TaskbarHelper.IsLightTaskbar();
-        bool isEmbedded = TryAttachToTaskbar();
+        bool isEmbedded = TryAttachToTaskbar(geom.Handle);
 
-        // When embedded inside Shell_TrayWnd, Windows natively hides us along with the taskbar during fullscreen apps.
-        // Only run manual fullscreen polling if Shell_TrayWnd attachment isn't available.
-        bool fullscreenHidden = !isEmbedded && _manager.Config.HideInFullscreen && TaskbarHelper.IsFullscreenAppActive();
+        // When embedded inside Shell_TrayWnd / Shell_SecondaryTrayWnd, Windows natively hides us during fullscreen apps.
+        // Only run manual fullscreen polling if taskbar attachment isn't available.
+        bool fullscreenHidden = !isEmbedded && _manager.Config.HideInFullscreen && TaskbarHelper.IsFullscreenAppActive(geom.DeviceName);
 
         bool geomChanged = geom != _lastGeom;
         bool themeChanged = lightTb != _osLightTaskbar;
@@ -269,12 +332,12 @@ public sealed class TaskbarOverlayForm : Form
 
         if (isEmbedded)
         {
-            // Keep at top of Shell_TrayWnd's internal child list only (never touches top-level popups/overflow!)
+            // Keep at top of the taskbar's internal child list only (never touches top-level popups/overflow!)
             TaskbarHelper.EnsureTopChildOfTaskbar(Handle);
         }
         else
         {
-            TaskbarHelper.EnsureAboveTaskbarOnly(Handle);
+            TaskbarHelper.EnsureAboveTaskbarOnly(Handle, geom.Handle);
         }
 
         // Check if any port's 2.5s collapse grace timer has expired
@@ -524,6 +587,9 @@ public sealed class TaskbarOverlayForm : Form
     {
         _osLightTaskbar = simulatedOsLightTaskbar;
         _lastGeom = new TaskbarGeometry(
+            IntPtr.Zero,
+            "",
+            true,
             new Rectangle(0, 0, 2560, taskbarHeight),
             new Rectangle(2300, 0, 260, taskbarHeight),
             700,

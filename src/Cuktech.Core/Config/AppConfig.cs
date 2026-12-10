@@ -65,6 +65,9 @@ public sealed class AppConfig
     [JsonPropertyName("offset_x")]
     public int OffsetX { get; set; } = 6;
 
+    [JsonPropertyName("target_monitor")]
+    public string TargetMonitor { get; set; } = "";
+
     [JsonPropertyName("hide_in_fullscreen")]
     public bool HideInFullscreen { get; set; } = true;
 

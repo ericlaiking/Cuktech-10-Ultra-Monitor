@@ -234,4 +234,28 @@ public class ProtocolTests
         Assert.True(client.State.Snapshot().C1.DelayEnabled);
         Assert.Equal(90, client.State.Snapshot().C1.DelayMinutes);
     }
+
+    [Fact]
+    public void ConfigStore_RoundTripsTargetMonitorAndOffset()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"cuktech_cfg_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var cfg = new Cuktech.Core.Config.AppConfig
+            {
+                Mac = "AA:BB:CC:DD:EE:FF",
+                Token = "00112233445566778899aabb",
+                TargetMonitor = @"\\.\DISPLAY2",
+                OffsetX = 1240
+            };
+            Cuktech.Core.Config.ConfigStore.Save(cfg, tmp);
+            var loaded = Cuktech.Core.Config.ConfigStore.Load(tmp);
+            Assert.Equal(@"\\.\DISPLAY2", loaded.TargetMonitor);
+            Assert.Equal(1240, loaded.OffsetX);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
 }
