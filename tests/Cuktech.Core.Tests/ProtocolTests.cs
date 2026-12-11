@@ -252,10 +252,69 @@ public class ProtocolTests
             var loaded = Cuktech.Core.Config.ConfigStore.Load(tmp);
             Assert.Equal(@"\\.\DISPLAY2", loaded.TargetMonitor);
             Assert.Equal(1240, loaded.OffsetX);
+            Assert.True(loaded.CheckUpdatesOnStartup);
         }
         finally
         {
             if (File.Exists(tmp)) File.Delete(tmp);
         }
+    }
+
+    [Fact]
+    public void ProtocolCtlExtend_PreservesUnknownHighFirmwareBits()
+    {
+        // Simulate newer firmware returning extra high bits (e.g. 0xA0 on C1, 0x40 on C2, 0x10 on C3, 0x20 on A)
+        uint originalRaw = 0x23134FBFu;
+        var decoded = ChargerCodecs.DecodeProtocolCtlExtend(originalRaw);
+        Assert.True(decoded.C1Pd);
+        Assert.True(decoded.C1Pps);
+        Assert.True(decoded.C1Ufcs);
+
+        // Toggle only C1Ufcs off and AScp off
+        var updated = decoded with { C1Ufcs = false, AScp = false };
+        uint encoded = ChargerCodecs.EncodeProtocolCtlExtend(updated, originalRaw);
+
+        // High bits must remain untouched
+        Assert.Equal(0xB8u, encoded & 0xF8u);
+        Assert.Equal(0x48u, (encoded >> 8) & 0xF8u);
+        Assert.Equal(0x10u, (encoded >> 16) & 0xFCu);
+        Assert.Equal(0x20u, (encoded >> 24) & 0xFCu);
+
+        var reDecoded = ChargerCodecs.DecodeProtocolCtlExtend(encoded);
+        Assert.Equal(updated, reDecoded);
+    }
+
+    [Fact]
+    public void ReleaseMetadataParser_ParsesGitHubLatestReleaseAndSha256()
+    {
+        const string sampleJson = """
+        {
+          "tag_name": "v1.2.0",
+          "name": "v1.2.0 - Per-Port Protocols & App OTA",
+          "body": "### What's New\n- Per-port PD/PPS/UFCS/SCP switches",
+          "html_url": "https://github.com/ericlaiking/Cuktech-10-Ultra-Monitor/releases/tag/v1.2.0",
+          "published_at": "2026-12-11T08:00:00Z",
+          "assets": [
+            {
+              "name": "Cuktech10UltraMonitor.exe",
+              "size": 26300000,
+              "digest": "sha256:bc81bfd6d275869bdcda07ee9d1043d2320f1e032af53daeb09a76b9925453b6",
+              "browser_download_url": "https://github.com/ericlaiking/Cuktech-10-Ultra-Monitor/releases/download/v1.2.0/Cuktech10UltraMonitor.exe"
+            }
+          ]
+        }
+        """;
+
+        var newer = Cuktech.Core.Updates.ReleaseMetadataParser.ParseGitHubLatestRelease(sampleJson, new Version(1, 1, 0));
+        Assert.True(newer.IsUpdateAvailable);
+        Assert.Equal(new Version(1, 2, 0), newer.LatestVersion);
+        Assert.Equal("bc81bfd6d275869bdcda07ee9d1043d2320f1e032af53daeb09a76b9925453b6", newer.AssetSha256);
+        Assert.Equal(26300000, newer.AssetSizeBytes);
+
+        var same = Cuktech.Core.Updates.ReleaseMetadataParser.ParseGitHubLatestRelease(sampleJson, new Version(1, 2, 0));
+        Assert.False(same.IsUpdateAvailable);
+
+        var older = Cuktech.Core.Updates.ReleaseMetadataParser.ParseGitHubLatestRelease(sampleJson, new Version(1, 3, 0));
+        Assert.False(older.IsUpdateAvailable);
     }
 }

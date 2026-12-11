@@ -58,6 +58,7 @@ public sealed class FlyoutDashboardForm : Form
     private readonly FluentPillButton _reconnectBtn;
     private readonly ToolTip _toolTip = new();
     private string? _activeError;
+    private string? _availableUpdateTag;
 
     protected override CreateParams CreateParams
     {
@@ -263,10 +264,11 @@ public sealed class FlyoutDashboardForm : Form
         for (int i = 0; i < 4; i++)
         {
             string portKey = portOrder[i];
-            var card = new PortCardPanel(portKey);
+            var card = new PortCardPanel(portKey, _toolTip);
             card.Margin = new Padding(i % 2 == 0 ? 0 : 5, i < 2 ? 0 : 5, i % 2 == 0 ? 5 : 0, i < 2 ? 5 : 0);
             card.PowerToggled += async (p, newState) => await _manager.SetPortEnabledAsync(p, newState);
             card.TimerSelected += async (p, minutes) => await _manager.SetPortTimerAsync(p, minutes);
+            card.ProtocolsUpdated += async next => await _manager.SetProtocolSwitchesV2Async(next);
             _portCards[portKey] = card;
             portsGrid.Controls.Add(card, i % 2, i / 2);
         }
@@ -507,7 +509,9 @@ public sealed class FlyoutDashboardForm : Form
         _toolTip.SetToolTip(_themeBtn, AppStrings.TipSwitchTheme(l));
         _toolTip.SetToolTip(_refreshBtn, AppStrings.TipRefresh(l));
         _toolTip.SetToolTip(_pinBtn, AppStrings.TipPin(l));
-        _toolTip.SetToolTip(_settingsBtn, AppStrings.TipSettings(l));
+        _toolTip.SetToolTip(_settingsBtn, string.IsNullOrWhiteSpace(_availableUpdateTag)
+            ? AppStrings.TipSettings(l)
+            : AppStrings.TipSettingsUpdate(l, _availableUpdateTag));
 
         _sceneTitle.Text = AppStrings.SceneModeTitle(l);
         foreach (var kv in _sceneButtons)
@@ -600,13 +604,14 @@ public sealed class FlyoutDashboardForm : Form
         {
             iconBtn.NormalBg = t.SurfaceBg;
             iconBtn.HoverBg = t.SurfaceHoverBg;
-            iconBtn.SelectedBg = t.Accent;
+            iconBtn.SelectedBg = t.AccentButtonBg;
             iconBtn.BorderColor = t.Border;
             iconBtn.NormalForeColor = t.TextPrimary;
             iconBtn.SelectedForeColor = Color.White;
             iconBtn.Invalidate();
         }
         _pinBtn.Selected = _pinned;
+        _settingsBtn.NotificationDotColor = string.IsNullOrWhiteSpace(_availableUpdateTag) ? null : t.Success;
 
         _heroCard.FillColor = t.SurfaceBg;
         _heroCard.BorderColor = t.Border;
@@ -627,7 +632,7 @@ public sealed class FlyoutDashboardForm : Form
         {
             btn.NormalBg = t.SurfaceAltBg;
             btn.HoverBg = t.SurfaceHoverBg;
-            btn.SelectedBg = t.Accent;
+            btn.SelectedBg = t.AccentButtonBg;
             btn.BorderColor = t.BorderSubtle;
             btn.NormalForeColor = t.TextPrimary;
             btn.SelectedForeColor = Color.White;
@@ -748,6 +753,22 @@ public sealed class FlyoutDashboardForm : Form
             ApplyStateToUi();
     }
 
+    public void SetUpdateAvailable(string? tagName)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => SetUpdateAvailable(tagName));
+            return;
+        }
+
+        _availableUpdateTag = tagName;
+        var l = _manager.Config.Language;
+        _toolTip.SetToolTip(_settingsBtn, string.IsNullOrWhiteSpace(tagName)
+            ? AppStrings.TipSettings(l)
+            : AppStrings.TipSettingsUpdate(l, tagName));
+        _settingsBtn.NotificationDotColor = string.IsNullOrWhiteSpace(tagName) ? null : _theme.Success;
+    }
+
     private static void SetTextIfChanged(Control c, string text)
     {
         if (!string.Equals(c.Text, text, StringComparison.Ordinal))
@@ -790,7 +811,7 @@ public sealed class FlyoutDashboardForm : Form
             foreach (var p in _state.AllPorts)
             {
                 if (_portCards.TryGetValue(p.Port, out var card))
-                    card.UpdatePort(p, _state.Connected, immediateToggles);
+                    card.UpdatePort(p, _state.ProtocolV2, _state.SpecV2Supported, _state.Connected, immediateToggles);
             }
 
             foreach (var kv in _sceneButtons)
@@ -948,8 +969,11 @@ public sealed class FlyoutDashboardForm : Form
     private sealed class PortCardPanel : FluentCard
     {
         private readonly string _portKey;
+        private readonly ToolTip _toolTip;
         private PortTelemetry? _lastRenderedPort;
+        private ExtendedProtocolSwitches? _lastRenderedProto;
         private bool _lastRenderedConnected;
+        private bool _lastSpecV2Supported;
         private UiTheme _theme = UiTheme.Create(false);
         private UiLanguage _lang = UiLanguage.TraditionalChinese;
 
@@ -958,15 +982,19 @@ public sealed class FlyoutDashboardForm : Form
         private readonly FluentToggleSwitch _powerSwitch;
         private readonly Label _powerLabel;
         private readonly Label _vaLabel;
+        private readonly FluentPillButton _protoBtn;
+        private readonly ContextMenuStrip _protoMenu;
         private readonly FluentPillButton _timerBtn;
         private readonly ContextMenuStrip _timerMenu;
 
         public event Action<string, bool>? PowerToggled;
         public event Action<string, int>? TimerSelected;
+        public event Action<ExtendedProtocolSwitches>? ProtocolsUpdated;
 
-        public PortCardPanel(string portKey)
+        public PortCardPanel(string portKey, ToolTip toolTip)
         {
             _portKey = portKey;
+            _toolTip = toolTip;
             CornerRadius = 11;
             Dock = DockStyle.Fill;
             Padding = new Padding(12, 9, 10, 9);
@@ -1044,16 +1072,17 @@ public sealed class FlyoutDashboardForm : Form
                 Margin = Padding.Empty
             };
 
-            // Bottom row: V · A readout | Timer pill button
+            // Bottom row: V · A readout | Protocol quick menu | Timer pill button
             var bottomRow = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 2,
+                ColumnCount = 3,
                 RowCount = 1,
                 Margin = Padding.Empty,
                 BackColor = Color.Transparent
             };
             bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 30));
             bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46));
             bottomRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
@@ -1066,6 +1095,17 @@ public sealed class FlyoutDashboardForm : Form
                 AutoEllipsis = true,
                 Margin = Padding.Empty
             };
+
+            _protoMenu = new ContextMenuStrip();
+            _protoBtn = new FluentPillButton
+            {
+                Text = "⚡",
+                Size = new Size(26, 22),
+                CornerRadius = 6,
+                Font = new Font("Segoe UI Symbol", 8.0f),
+                Margin = new Padding(2, 2, 2, 0)
+            };
+            _protoBtn.Click += (_, _) => ShowProtocolMenu();
 
             _timerMenu = new ContextMenuStrip();
             RebuildTimerMenu();
@@ -1081,7 +1121,8 @@ public sealed class FlyoutDashboardForm : Form
             _timerBtn.Click += (_, _) => _timerMenu.Show(_timerBtn, new Point(0, _timerBtn.Height + 2));
 
             bottomRow.Controls.Add(_vaLabel, 0, 0);
-            bottomRow.Controls.Add(_timerBtn, 1, 0);
+            bottomRow.Controls.Add(_protoBtn, 1, 0);
+            bottomRow.Controls.Add(_timerBtn, 2, 0);
 
             grid.Controls.Add(topRow, 0, 0);
             grid.Controls.Add(_powerLabel, 0, 1);
@@ -1089,10 +1130,68 @@ public sealed class FlyoutDashboardForm : Form
             Controls.Add(grid);
         }
 
+        private void ShowProtocolMenu()
+        {
+            var cur = _lastRenderedProto ?? new ExtendedProtocolSwitches();
+            _protoMenu.Items.Clear();
+
+            if (!_lastSpecV2Supported)
+            {
+                var un = new ToolStripMenuItem(AppStrings.ProtoUnsupportedFw(_lang)) { Enabled = false };
+                _protoMenu.Items.Add(un);
+                _protoMenu.Show(_protoBtn, new Point(0, _protoBtn.Height + 2));
+                return;
+            }
+
+            void AddProtoToggle(string label, bool isOn, Func<ExtendedProtocolSwitches, bool, ExtendedProtocolSwitches> updater)
+            {
+                var item = new ToolStripMenuItem(label) { Checked = isOn };
+                item.Click += (_, _) => ProtocolsUpdated?.Invoke(updater(cur, !isOn));
+                _protoMenu.Items.Add(item);
+            }
+
+            switch (_portKey)
+            {
+                case "c1":
+                    AddProtoToggle("PD", cur.C1Pd, (s, v) => s with { C1Pd = v });
+                    AddProtoToggle("PPS", cur.C1Pps, (s, v) => s with { C1Pps = v });
+                    AddProtoToggle("UFCS", cur.C1Ufcs, (s, v) => s with { C1Ufcs = v });
+                    break;
+                case "c2":
+                    AddProtoToggle("PD", cur.C2Pd, (s, v) => s with { C2Pd = v });
+                    AddProtoToggle("PPS", cur.C2Pps, (s, v) => s with { C2Pps = v });
+                    AddProtoToggle("UFCS", cur.C2Ufcs, (s, v) => s with { C2Ufcs = v });
+                    break;
+                case "c3":
+                    AddProtoToggle("UFCS", cur.C3Ufcs, (s, v) => s with { C3Ufcs = v });
+                    AddProtoToggle("SCP", cur.C3Scp, (s, v) => s with { C3Scp = v });
+                    break;
+                case "a":
+                    AddProtoToggle("UFCS", cur.AUfcs, (s, v) => s with { AUfcs = v });
+                    AddProtoToggle("SCP", cur.AScp, (s, v) => s with { AScp = v });
+                    break;
+            }
+
+            _protoMenu.Items.Add(new ToolStripSeparator());
+            _protoMenu.Items.Add(new ToolStripMenuItem(AppStrings.ProtoMenuHint(_lang)) { Enabled = false });
+            _protoMenu.Show(_protoBtn, new Point(0, _protoBtn.Height + 2));
+        }
+
+        private bool HasDisabledProtocol(ExtendedProtocolSwitches s) => _portKey switch
+        {
+            "c1" => !s.C1Pd || !s.C1Pps || !s.C1Ufcs,
+            "c2" => !s.C2Pd || !s.C2Pps || !s.C2Ufcs,
+            "c3" => !s.C3Ufcs || !s.C3Scp,
+            "a" => !s.AUfcs || !s.AScp,
+            _ => false
+        };
+
         public void SetLanguage(UiLanguage lang)
         {
             _lang = lang;
             _lastRenderedPort = null;
+            _toolTip.SetToolTip(_protoBtn, AppStrings.TipPortProtocols(lang));
+            _toolTip.SetToolTip(_timerBtn, AppStrings.TipPortTimer(lang));
             RebuildTimerMenu();
         }
 
@@ -1121,19 +1220,30 @@ public sealed class FlyoutDashboardForm : Form
             _powerSwitch.OffColor = t.ToggleOffTrack;
             _powerSwitch.ThumbColor = t.ToggleThumb;
 
-            _timerBtn.NormalBg = t.SurfaceAltBg;
-            _timerBtn.HoverBg = t.SurfaceHoverBg;
-            _timerBtn.BorderColor = t.BorderSubtle;
-            _timerBtn.NormalForeColor = t.TextSecondary;
+            foreach (var btn in new[] { _protoBtn, _timerBtn })
+            {
+                btn.NormalBg = t.SurfaceAltBg;
+                btn.HoverBg = t.SurfaceHoverBg;
+                btn.BorderColor = t.BorderSubtle;
+                btn.NormalForeColor = t.TextSecondary;
+            }
             Invalidate(true);
         }
 
-        public void UpdatePort(PortTelemetry port, bool connected, bool immediateToggle = false)
+        public void UpdatePort(PortTelemetry port, ExtendedProtocolSwitches protoV2, bool specV2Supported, bool connected, bool immediateToggle = false)
         {
-            if (!immediateToggle && _lastRenderedPort == port && _lastRenderedConnected == connected)
+            if (!immediateToggle &&
+                _lastRenderedPort == port &&
+                _lastRenderedProto == protoV2 &&
+                _lastSpecV2Supported == specV2Supported &&
+                _lastRenderedConnected == connected)
+            {
                 return;
+            }
 
             _lastRenderedPort = port;
+            _lastRenderedProto = protoV2;
+            _lastSpecV2Supported = specV2Supported;
             _lastRenderedConnected = connected;
 
             _powerSwitch.Enabled = connected;
@@ -1141,6 +1251,7 @@ public sealed class FlyoutDashboardForm : Form
                 _powerSwitch.SetCheckedImmediate(port.Enabled);
             else
                 _powerSwitch.Checked = port.Enabled;
+            _protoBtn.Enabled = connected && specV2Supported;
             _timerBtn.Enabled = connected;
 
             Color nextBorder;
@@ -1185,6 +1296,17 @@ public sealed class FlyoutDashboardForm : Form
             SetForeColorIfChanged(_powerLabel, nextPowerColor);
             SetTextIfChanged(_vaLabel, $"{port.VoltageV:0.0} V · {port.CurrentA:0.0} A");
 
+            if (connected && specV2Supported && HasDisabledProtocol(protoV2))
+            {
+                _protoBtn.NormalForeColor = _theme.Accent;
+                _protoBtn.BorderColor = Color.FromArgb(120, _theme.Accent);
+            }
+            else
+            {
+                _protoBtn.NormalForeColor = _theme.TextMuted;
+                _protoBtn.BorderColor = _theme.BorderSubtle;
+            }
+
             if (port.DelayEnabled && port.DelayMinutes > 0)
             {
                 SetTextIfChanged(_timerBtn, $"{port.DelayMinutes}m");
@@ -1202,6 +1324,7 @@ public sealed class FlyoutDashboardForm : Form
             BorderColor = nextBorder;
             AccentStripeColor = nextStripe;
 
+            _protoBtn.Invalidate();
             _timerBtn.Invalidate();
             if (cardFrameChanged)
                 Invalidate();

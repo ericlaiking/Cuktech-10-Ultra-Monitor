@@ -297,6 +297,9 @@ public sealed class ChargerConnectionManager : IAsyncDisposable
     public Task SetScreenTimeoutAsync(ScreenTimeout timeout) => ExecuteCommandAsync(c => c.SetScreenTimeoutAsync(timeout));
     public Task SetScreenOffWhileIdleAsync(bool enabled) => ExecuteCommandAsync(c => c.SetScreenOffWhileIdleAsync(enabled));
     public Task SetScreenDirectionLockAsync(bool locked) => ExecuteCommandAsync(c => c.SetScreenDirectionLockAsync(locked));
+    public Task SetProtocolSwitchesV2Async(ExtendedProtocolSwitches switches) => ExecuteCommandAsync(c => c.SetProtocolSwitchesV2Async(switches));
+    public Task SetProtocolSwitchesV1Async(LegacyProtocolSwitches switches) => ExecuteCommandAsync(c => c.SetProtocolSwitchesV1Async(switches));
+    public Task ResetSettingsAsync() => ExecuteCommandAsync(c => c.ResetSettingsAsync());
 
     public async ValueTask DisposeAsync()
     {

@@ -86,6 +86,9 @@ public sealed class AppConfig
     [JsonPropertyName("language")]
     public UiLanguage Language { get; set; } = UiLanguage.TraditionalChinese;
 
+    [JsonPropertyName("check_updates_on_startup")]
+    public bool CheckUpdatesOnStartup { get; set; } = true;
+
     [JsonIgnore]
     public bool HasCredentials => !string.IsNullOrWhiteSpace(Token) &&
                                   (!string.IsNullOrWhiteSpace(Mac) || !string.IsNullOrWhiteSpace(BleAddress));

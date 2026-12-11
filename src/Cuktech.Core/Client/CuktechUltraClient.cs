@@ -501,8 +501,11 @@ public sealed class CuktechUltraClient : IAsyncDisposable
     public Task SetScreenDirectionLockAsync(bool locked, CancellationToken ct = default)
         => SetPropertiesAsync([new PropertyWriteReq(ChargerConstants.SiidCharger, ChargerConstants.PiidScreenDirectionLock, SpecValueType.UInt8, (byte)(locked ? 1 : 0))], ct);
 
+    public Task SetProtocolSwitchesV1Async(LegacyProtocolSwitches switches, CancellationToken ct = default)
+        => SetPropertiesAsync([new PropertyWriteReq(ChargerConstants.SiidCharger, ChargerConstants.PiidProtocolCtrl, SpecValueType.UInt8, ChargerCodecs.EncodeProtocolCtrlV1(switches))], ct);
+
     public Task SetProtocolSwitchesV2Async(ExtendedProtocolSwitches switches, CancellationToken ct = default)
-        => SetPropertiesAsync([new PropertyWriteReq(ChargerConstants.SiidCharger, ChargerConstants.PiidProtocolCtlExtend, SpecValueType.UInt32, ChargerCodecs.EncodeProtocolCtlExtend(switches))], ct);
+        => SetPropertiesAsync([new PropertyWriteReq(ChargerConstants.SiidCharger, ChargerConstants.PiidProtocolCtlExtend, SpecValueType.UInt32, ChargerCodecs.EncodeProtocolCtlExtend(switches, State.ProtocolV2Raw))], ct);
 
     public async Task ResetSettingsAsync(CancellationToken ct = default)
     {

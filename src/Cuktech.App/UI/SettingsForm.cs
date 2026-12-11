@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using Cuktech.App.Ble;
+using Cuktech.App.Services;
 using Cuktech.Core.Client;
 using Cuktech.Core.Cloud;
 using Cuktech.Core.Config;
 using Cuktech.Core.Device;
+using Cuktech.Core.Updates;
 
 namespace Cuktech.App.UI;
 
@@ -14,6 +17,9 @@ public sealed class SettingsForm : Form
 {
     private readonly AppConfig _config;
     private readonly Action<AppConfig> _onSave;
+    private readonly ChargerConnectionManager? _manager;
+    private readonly AppUpdateService _updateService;
+    private readonly Action? _requestAppExit;
     private UiTheme _theme;
 
     private UiLanguage _selectedLang;
@@ -25,8 +31,10 @@ public sealed class SettingsForm : Form
     // Top nav pills
     private readonly FluentPillButton _tabConnBtn;
     private readonly FluentPillButton _tabUiBtn;
+    private readonly FluentPillButton _tabProtoAboutBtn;
     private readonly Panel _pageConn;
     private readonly Panel _pageUi;
+    private readonly Panel _pageProtoAbout;
 
     // Page 1: BLE & Token
     private readonly Label _secCredTitle;
@@ -83,11 +91,51 @@ public sealed class SettingsForm : Form
     private readonly Label _lblShowOverlay;
     private readonly Label _lblHideFullscreen;
     private readonly Label _lblAutoStart;
+    private readonly Label _lblAutoUpdateCheck;
     private readonly FluentToggleSwitch _showOverlayToggle;
     private readonly FluentToggleSwitch _hideFullscreenToggle;
     private readonly FluentToggleSwitch _autoStartToggle;
+    private readonly FluentToggleSwitch _autoUpdateCheckToggle;
+
+    // Page 3: Per-Port Fast-Charge Protocols & About / OTA
+    private readonly Label _secProtoTitle;
+    private readonly FluentPillButton _resetChargerBtn;
+    private readonly Label _lblProtoStatus;
+    private readonly Label _lblProtoDescC1;
+    private readonly Label _lblProtoDescC2;
+    private readonly Label _lblProtoDescC3;
+    private readonly Label _lblProtoDescA;
+    private readonly FluentPillButton _btnC1Pd;
+    private readonly FluentPillButton _btnC1Pps;
+    private readonly FluentPillButton _btnC1Ufcs;
+    private readonly FluentPillButton _btnC2Pd;
+    private readonly FluentPillButton _btnC2Pps;
+    private readonly FluentPillButton _btnC2Ufcs;
+    private readonly FluentPillButton _btnC3Ufcs;
+    private readonly FluentPillButton _btnC3Scp;
+    private readonly FluentPillButton _btnAUfcs;
+    private readonly FluentPillButton _btnAScp;
+    private readonly Label _hintProtoRenegotiate;
+
+    private readonly Label _secAboutTitle;
+    private readonly PictureBox _aboutIconBox;
+    private readonly Label _lblAboutAppName;
+    private readonly Label _lblAboutVersions;
+    private readonly Label _lblAboutRuntime;
+    private readonly FluentPillButton _checkUpdateBtn;
+    private readonly FluentPillButton _installUpdateBtn;
+    private readonly FluentPillButton _openGitHubBtn;
+    private readonly FluentPillButton _openConfigBtn;
+    private readonly Label _lblUpdateStatus;
+    private readonly FluentProgressBar _updateProgressBar;
+    private readonly TextBox _releaseNotesBox;
+
+    private CancellationTokenSource? _updateCts;
+    private ReleaseUpdateInfo? _latestUpdate;
+    private bool _updateStatusIsCustom;
 
     // Footer
+    private readonly Label _footerVersionLabel;
     private readonly FluentPillButton _saveBtn;
     private readonly FluentPillButton _cancelBtn;
 
@@ -95,10 +143,20 @@ public sealed class SettingsForm : Form
     private readonly List<Label> _mutedLabels = [];
     private readonly List<FluentCard> _cards = [];
 
-    public SettingsForm(AppConfig config, Action<AppConfig> onSave)
+    public SettingsForm(
+        AppConfig config,
+        Action<AppConfig> onSave,
+        ChargerConnectionManager? manager = null,
+        AppUpdateService? updateService = null,
+        Action? requestAppExit = null,
+        int initialTab = 0)
     {
         _config = config;
         _onSave = onSave;
+        _manager = manager;
+        _updateService = updateService ?? new AppUpdateService();
+        _requestAppExit = requestAppExit;
+        _latestUpdate = _updateService.LastCheckedResult;
         _selectedLang = config.Language;
         _selectedThemeMode = config.ThemeMode;
         _selectedTaskbarThemeMode = config.TaskbarThemeMode;
@@ -146,7 +204,7 @@ public sealed class SettingsForm : Form
 
         _tabConnBtn = new FluentPillButton
         {
-            Size = new Size(162, 33),
+            Size = new Size(156, 33),
             CornerRadius = 8,
             Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
             Selected = true,
@@ -154,14 +212,24 @@ public sealed class SettingsForm : Form
         };
         _tabUiBtn = new FluentPillButton
         {
-            Size = new Size(162, 33),
+            Size = new Size(156, 33),
             CornerRadius = 8,
             Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
-            Selected = false
+            Selected = false,
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _tabProtoAboutBtn = new FluentPillButton
+        {
+            Size = new Size(156, 33),
+            CornerRadius = 8,
+            Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
+            Selected = false,
+            Margin = Padding.Empty
         };
         _tabConnBtn.Click += (_, _) => SwitchPage(0);
         _tabUiBtn.Click += (_, _) => SwitchPage(1);
-        navFlow.Controls.AddRange([_tabConnBtn, _tabUiBtn]);
+        _tabProtoAboutBtn.Click += (_, _) => SwitchPage(2);
+        navFlow.Controls.AddRange([_tabConnBtn, _tabUiBtn, _tabProtoAboutBtn]);
 
         // ══════════ Page Container ══════════
         var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
@@ -303,7 +371,8 @@ public sealed class SettingsForm : Form
             Size = new Size(84, 28),
             CornerRadius = 7,
             Enabled = false,
-            Font = new Font("Segoe UI", 8.5f)
+            Font = new Font("Segoe UI", 8.5f),
+            Margin = Padding.Empty
         };
         _copyUrlBtn.Click += (_, _) =>
         {
@@ -663,7 +732,7 @@ public sealed class SettingsForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 2,
-            RowCount = 4,
+            RowCount = 5,
             BackColor = Color.Transparent
         };
         genGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -676,6 +745,7 @@ public sealed class SettingsForm : Form
         (_lblShowOverlay, _showOverlayToggle) = AddToggleRow(genGrid, 1, config.ShowTaskbarOverlay);
         (_lblHideFullscreen, _hideFullscreenToggle) = AddToggleRow(genGrid, 2, config.HideInFullscreen);
         (_lblAutoStart, _autoStartToggle) = AddToggleRow(genGrid, 3, TaskbarHelper.IsAutoStartEnabled());
+        (_lblAutoUpdateCheck, _autoUpdateCheckToggle) = AddToggleRow(genGrid, 4, config.CheckUpdatesOnStartup);
         generalCard.Controls.Add(genGrid);
 
         uiStack.Controls.Add(lookCard, 0, 0);
@@ -683,19 +753,360 @@ public sealed class SettingsForm : Form
         uiStack.Controls.Add(generalCard, 0, 2);
         _pageUi.Controls.Add(uiStack);
 
-        pageHost.Controls.Add(_pageConn);
-        pageHost.Controls.Add(_pageUi);
+        // ────────── PAGE 3: Per-Port Protocols & About / OTA ──────────
+        _pageProtoAbout = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.Transparent, Visible = false };
+        var paStack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = Color.Transparent
+        };
+        paStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        // ══════════ Bottom Save / Cancel Bar (AutoSize -> NEVER clipped at any DPI!) ══════════
-        var bottomFlow = new FlowLayoutPanel
+        // Card 1: Per-Port Fast-Charge Protocols
+        var protoCard = CreateCard(10);
+        var protoRoot = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = Color.Transparent
+        };
+        protoRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        var protoHeader = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 2)
+        };
+        protoHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        protoHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _secProtoTitle = CreateSectionTitle();
+        _secProtoTitle.Margin = new Padding(0, 3, 0, 4);
+        _resetChargerBtn = new FluentPillButton
+        {
+            Size = new Size(134, 26),
+            CornerRadius = 7,
+            Font = new Font("Segoe UI", 8.2f),
+            Margin = new Padding(8, 0, 0, 4)
+        };
+        _resetChargerBtn.Click += async (_, _) => await ResetChargerDefaultsAsync();
+        protoHeader.Controls.Add(_secProtoTitle, 0, 0);
+        protoHeader.Controls.Add(_resetChargerBtn, 1, 0);
+        protoRoot.Controls.Add(protoHeader, 0, 0);
+
+        _lblProtoStatus = new Label
+        {
+            Font = new Font("Segoe UI", 8.4f),
+            AutoSize = true,
+            UseMnemonic = false,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        protoRoot.Controls.Add(_lblProtoStatus, 0, 1);
+
+        var protoMatrix = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 3,
+            RowCount = 4,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        protoMatrix.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64));
+        protoMatrix.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        protoMatrix.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        FluentPillButton CreateProtoChip(string text, Func<ExtendedProtocolSwitches, ExtendedProtocolSwitches> toggler)
+        {
+            var b = new FluentPillButton
+            {
+                Text = text,
+                Size = new Size(74, 28),
+                CornerRadius = 7,
+                Font = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold),
+                Margin = new Padding(6, 2, 0, 2)
+            };
+            b.Click += async (_, _) =>
+            {
+                if (_manager is null || !_manager.LatestState.Connected || !_manager.LatestState.SpecV2Supported)
+                    return;
+                var next = toggler(_manager.LatestState.ProtocolV2);
+                b.Selected = !b.Selected;
+                await _manager.SetProtocolSwitchesV2Async(next);
+            };
+            return b;
+        }
+
+        Label AddPortRow(int rowIdx, string portTitle, FluentPillButton[] chips)
+        {
+            var pLbl = new Label
+            {
+                Text = portTitle,
+                Font = new Font("Segoe UI Semibold", 9.2f, FontStyle.Bold),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Height = 36
+            };
+            _primaryLabels.Add(pLbl);
+
+            var dLbl = new Label
+            {
+                Font = new Font("Segoe UI", 8.3f),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false
+            };
+            _mutedLabels.Add(dLbl);
+
+            var chipFlow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Color.Transparent,
+                Anchor = AnchorStyles.Right,
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            chipFlow.Controls.AddRange(chips);
+
+            protoMatrix.Controls.Add(pLbl, 0, rowIdx);
+            protoMatrix.Controls.Add(dLbl, 1, rowIdx);
+            protoMatrix.Controls.Add(chipFlow, 2, rowIdx);
+            return dLbl;
+        }
+
+        _btnC1Pd = CreateProtoChip("PD", s => s with { C1Pd = !s.C1Pd });
+        _btnC1Pps = CreateProtoChip("PPS", s => s with { C1Pps = !s.C1Pps });
+        _btnC1Ufcs = CreateProtoChip("UFCS", s => s with { C1Ufcs = !s.C1Ufcs });
+        _lblProtoDescC1 = AddPortRow(0, "C1", [_btnC1Pd, _btnC1Pps, _btnC1Ufcs]);
+
+        _btnC2Pd = CreateProtoChip("PD", s => s with { C2Pd = !s.C2Pd });
+        _btnC2Pps = CreateProtoChip("PPS", s => s with { C2Pps = !s.C2Pps });
+        _btnC2Ufcs = CreateProtoChip("UFCS", s => s with { C2Ufcs = !s.C2Ufcs });
+        _lblProtoDescC2 = AddPortRow(1, "C2", [_btnC2Pd, _btnC2Pps, _btnC2Ufcs]);
+
+        _btnC3Ufcs = CreateProtoChip("UFCS", s => s with { C3Ufcs = !s.C3Ufcs });
+        _btnC3Scp = CreateProtoChip("SCP", s => s with { C3Scp = !s.C3Scp });
+        _lblProtoDescC3 = AddPortRow(2, "C3", [_btnC3Ufcs, _btnC3Scp]);
+
+        _btnAUfcs = CreateProtoChip("UFCS", s => s with { AUfcs = !s.AUfcs });
+        _btnAScp = CreateProtoChip("SCP", s => s with { AScp = !s.AScp });
+        _lblProtoDescA = AddPortRow(3, "USB-A", [_btnAUfcs, _btnAScp]);
+
+        protoRoot.Controls.Add(protoMatrix, 0, 2);
+
+        _hintProtoRenegotiate = CreateMutedLabel();
+        _hintProtoRenegotiate.Margin = new Padding(0, 2, 0, 0);
+        protoRoot.Controls.Add(_hintProtoRenegotiate, 0, 3);
+        protoCard.Controls.Add(protoRoot);
+
+        // Card 2: About & Software Updates (App OTA)
+        var aboutCard = CreateCard(0);
+        var aboutRoot = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 6,
+            BackColor = Color.Transparent
+        };
+        aboutRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        _secAboutTitle = CreateSectionTitle();
+        aboutRoot.Controls.Add(_secAboutTitle, 0, 0);
+
+        var idRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        idRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54));
+        idRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        _aboutIconBox = new PictureBox
+        {
+            Size = new Size(44, 44),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Margin = new Padding(0, 2, 10, 0)
+        };
+        if (appIcon is not null)
+        {
+            try { _aboutIconBox.Image = new Icon(appIcon, 48, 48).ToBitmap(); } catch { }
+        }
+
+        var idInfoStack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = Color.Transparent,
+            Margin = Padding.Empty
+        };
+        _lblAboutAppName = new Label
+        {
+            Text = "CUKTECH 10 Ultra Monitor",
+            Font = new Font("Segoe UI Semibold", 10.2f, FontStyle.Bold),
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 2)
+        };
+        _primaryLabels.Add(_lblAboutAppName);
+
+        _lblAboutVersions = new Label
+        {
+            Font = new Font("Segoe UI", 8.6f),
+            AutoSize = true,
+            UseMnemonic = false,
+            Margin = new Padding(0, 0, 0, 2)
+        };
+        _primaryLabels.Add(_lblAboutVersions);
+
+        _lblAboutRuntime = CreateMutedLabel();
+        _lblAboutRuntime.Margin = Padding.Empty;
+
+        idInfoStack.Controls.Add(_lblAboutAppName, 0, 0);
+        idInfoStack.Controls.Add(_lblAboutVersions, 0, 1);
+        idInfoStack.Controls.Add(_lblAboutRuntime, 0, 2);
+
+        idRow.Controls.Add(_aboutIconBox, 0, 0);
+        idRow.Controls.Add(idInfoStack, 1, 0);
+        aboutRoot.Controls.Add(idRow, 0, 1);
+
+        var aboutBtns = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+
+        _checkUpdateBtn = new FluentPillButton
+        {
+            Size = new Size(122, 30),
+            CornerRadius = 7,
+            Selected = true,
+            Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _checkUpdateBtn.Click += async (_, _) => await CheckForUpdatesAsync();
+
+        _installUpdateBtn = new FluentPillButton
+        {
+            Size = new Size(168, 30),
+            CornerRadius = 7,
+            Selected = true,
+            Visible = false,
+            Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _installUpdateBtn.Click += async (_, _) => await InstallLatestUpdateAsync();
+
+        _openGitHubBtn = new FluentPillButton
+        {
+            Size = new Size(116, 30),
+            CornerRadius = 7,
+            Font = new Font("Segoe UI", 8.5f),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _openGitHubBtn.Click += (_, _) => AppUpdateService.OpenUrlInBrowser(AppUpdateService.RepoUrl);
+
+        _openConfigBtn = new FluentPillButton
+        {
+            Size = new Size(106, 30),
+            CornerRadius = 7,
+            Font = new Font("Segoe UI", 8.5f),
+            Margin = Padding.Empty
+        };
+        _openConfigBtn.Click += (_, _) => OpenConfigDirectory();
+
+        aboutBtns.Controls.AddRange([_checkUpdateBtn, _installUpdateBtn, _openGitHubBtn, _openConfigBtn]);
+        aboutRoot.Controls.Add(aboutBtns, 0, 2);
+
+        _lblUpdateStatus = CreateMutedLabel();
+        _lblUpdateStatus.Margin = new Padding(0, 0, 0, 6);
+        aboutRoot.Controls.Add(_lblUpdateStatus, 0, 3);
+
+        _updateProgressBar = new FluentProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Height = 8,
+            Visible = false,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        aboutRoot.Controls.Add(_updateProgressBar, 0, 4);
+
+        _releaseNotesBox = new TextBox
+        {
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BorderStyle = BorderStyle.FixedSingle,
+            Dock = DockStyle.Fill,
+            Height = 112,
+            Font = new Font("Segoe UI", 8.4f),
+            Visible = false,
+            Margin = Padding.Empty
+        };
+        aboutRoot.Controls.Add(_releaseNotesBox, 0, 5);
+        aboutCard.Controls.Add(aboutRoot);
+
+        paStack.Controls.Add(protoCard, 0, 0);
+        paStack.Controls.Add(aboutCard, 0, 1);
+        _pageProtoAbout.Controls.Add(paStack);
+
+        pageHost.Controls.Add(_pageConn);
+        pageHost.Controls.Add(_pageUi);
+        pageHost.Controls.Add(_pageProtoAbout);
+
+        // ══════════ Bottom Footer: Version Info (Left) + Save / Cancel (Right) ══════════
+        var bottomBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 10, 0, 2),
+            Margin = Padding.Empty
+        };
+        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _footerVersionLabel = new Label
+        {
+            Text = $"CUKTECH 10 Ultra Monitor · {AppUpdateService.CurrentVersionText}",
+            Font = new Font("Segoe UI", 8.3f),
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false
+        };
+        _mutedLabels.Add(_footerVersionLabel);
+
+        var bottomFlow = new FlowLayoutPanel
+        {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Padding = new Padding(0, 10, 0, 2),
             Margin = Padding.Empty
         };
 
@@ -719,14 +1130,22 @@ public sealed class SettingsForm : Form
         _saveBtn.Click += OnSaveClicked;
 
         bottomFlow.Controls.AddRange([_cancelBtn, _saveBtn]);
+        bottomBar.Controls.Add(_footerVersionLabel, 0, 0);
+        bottomBar.Controls.Add(bottomFlow, 1, 0);
 
         root.Controls.Add(navFlow, 0, 0);
         root.Controls.Add(pageHost, 0, 1);
-        root.Controls.Add(bottomFlow, 0, 2);
+        root.Controls.Add(bottomBar, 0, 2);
         Controls.Add(root);
+
+        if (_manager is not null)
+            _manager.StateUpdated += OnChargerStateUpdated;
 
         ApplyLanguage();
         ApplyTheme(_theme);
+        SyncChargerStateToProtocolsAndAbout();
+        SyncUpdateInfoToUi();
+        SwitchPage(Math.Clamp(initialTab, 0, 2));
     }
 
     public void SelectTab(int index) => SwitchPage(index);
@@ -833,8 +1252,239 @@ public sealed class SettingsForm : Form
     {
         _pageConn.Visible = index == 0;
         _pageUi.Visible = index == 1;
+        _pageProtoAbout.Visible = index == 2;
         _tabConnBtn.Selected = index == 0;
         _tabUiBtn.Selected = index == 1;
+        _tabProtoAboutBtn.Selected = index == 2;
+    }
+
+    private void OnChargerStateUpdated(ChargerStateSnapshot _)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        BeginInvoke(SyncChargerStateToProtocolsAndAbout);
+    }
+
+    private void SyncChargerStateToProtocolsAndAbout()
+    {
+        var l = _selectedLang;
+        var snap = _manager?.LatestState;
+        bool connected = snap?.Connected == true;
+        bool v2Ok = connected && snap!.SpecV2Supported;
+        var p = snap?.ProtocolV2 ?? new ExtendedProtocolSwitches();
+
+        if (connected)
+        {
+            _lblProtoStatus.Text = AppStrings.ProtoConnectedStatus(l, snap!.FirmwareRevision);
+            _lblProtoStatus.ForeColor = _theme.Success;
+        }
+        else
+        {
+            _lblProtoStatus.Text = AppStrings.ProtoDisconnectedStatus(l);
+            _lblProtoStatus.ForeColor = _theme.TextMuted;
+        }
+
+        _btnC1Pd.Selected = p.C1Pd;
+        _btnC1Pps.Selected = p.C1Pps;
+        _btnC1Ufcs.Selected = p.C1Ufcs;
+        _btnC2Pd.Selected = p.C2Pd;
+        _btnC2Pps.Selected = p.C2Pps;
+        _btnC2Ufcs.Selected = p.C2Ufcs;
+        _btnC3Ufcs.Selected = p.C3Ufcs;
+        _btnC3Scp.Selected = p.C3Scp;
+        _btnAUfcs.Selected = p.AUfcs;
+        _btnAScp.Selected = p.AScp;
+
+        foreach (var b in new[] { _btnC1Pd, _btnC1Pps, _btnC1Ufcs, _btnC2Pd, _btnC2Pps, _btnC2Ufcs, _btnC3Ufcs, _btnC3Scp, _btnAUfcs, _btnAScp })
+            b.Enabled = v2Ok;
+
+        _resetChargerBtn.Enabled = connected;
+
+        string fwText = connected ? snap!.FirmwareRevision : "";
+        _lblAboutVersions.Text = $"{AppStrings.AboutSoftwareVer(l, AppUpdateService.CurrentVersionText)}   ·   {AppStrings.AboutChargerFw(l, fwText)}";
+    }
+
+    private void SyncUpdateInfoToUi()
+    {
+        var l = _selectedLang;
+        var info = _latestUpdate;
+        if (info is null)
+        {
+            _installUpdateBtn.Visible = false;
+            _releaseNotesBox.Visible = false;
+            _tabProtoAboutBtn.NotificationDotColor = null;
+            if (!_updateStatusIsCustom)
+            {
+                _lblUpdateStatus.ForeColor = _theme.TextMuted;
+                _lblUpdateStatus.Text = AppStrings.UpdateIdleTip(l);
+            }
+            return;
+        }
+
+        if (info.IsUpdateAvailable)
+        {
+            string sizeMb = info.AssetSizeBytes > 0 ? (info.AssetSizeBytes / 1048576.0).ToString("0.0") : "--";
+            _lblUpdateStatus.ForeColor = _theme.Success;
+            _lblUpdateStatus.Text = AppStrings.UpdateAvailableMsg(l, info.TagName, sizeMb);
+            _installUpdateBtn.Text = AppStrings.BtnInstallUpdate(l, info.TagName);
+            _installUpdateBtn.Visible = true;
+            _installUpdateBtn.Enabled = true;
+            _tabProtoAboutBtn.NotificationDotColor = _theme.Success;
+
+            if (!string.IsNullOrWhiteSpace(info.ReleaseNotes))
+            {
+                _releaseNotesBox.Text = info.ReleaseNotes.Replace("\r\n", "\n").Replace("\n", Environment.NewLine).Trim();
+                _releaseNotesBox.Visible = true;
+            }
+            else
+            {
+                _releaseNotesBox.Visible = false;
+            }
+        }
+        else
+        {
+            _lblUpdateStatus.ForeColor = _theme.TextSecondary;
+            _lblUpdateStatus.Text = AppStrings.UpdateUpToDate(l, AppUpdateService.CurrentVersionText);
+            _installUpdateBtn.Visible = false;
+            _releaseNotesBox.Visible = false;
+            _tabProtoAboutBtn.NotificationDotColor = null;
+        }
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        _updateCts?.Cancel();
+        _updateCts = new CancellationTokenSource();
+        var ct = _updateCts.Token;
+
+        _updateStatusIsCustom = true;
+        _checkUpdateBtn.Enabled = false;
+        _checkUpdateBtn.Text = AppStrings.BtnCheckingUpdate(_selectedLang);
+        _lblUpdateStatus.ForeColor = _theme.TextSecondary;
+        _lblUpdateStatus.Text = AppStrings.BtnCheckingUpdate(_selectedLang);
+
+        try
+        {
+            _latestUpdate = await _updateService.CheckForUpdateAsync(ct);
+            SyncUpdateInfoToUi();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _lblUpdateStatus.ForeColor = _theme.Danger;
+            _lblUpdateStatus.Text = AppStrings.UpdateFailed(_selectedLang, ex.Message);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _checkUpdateBtn.Text = AppStrings.BtnCheckUpdate(_selectedLang);
+                _checkUpdateBtn.Enabled = true;
+            }
+        }
+    }
+
+    private async Task InstallLatestUpdateAsync()
+    {
+        if (_latestUpdate is null || !_latestUpdate.IsUpdateAvailable)
+            return;
+
+        if (!AppUpdateService.CanSelfUpdateInPlace(out _, out string denyReason))
+        {
+            _lblUpdateStatus.ForeColor = _theme.Warning;
+            _lblUpdateStatus.Text = AppStrings.UpdateManualFallback(_selectedLang, denyReason);
+            AppUpdateService.OpenUrlInBrowser(string.IsNullOrWhiteSpace(_latestUpdate.ReleasePageUrl)
+                ? AppUpdateService.ReleasesUrl
+                : _latestUpdate.ReleasePageUrl);
+            return;
+        }
+
+        _updateCts?.Cancel();
+        _updateCts = new CancellationTokenSource();
+        var ct = _updateCts.Token;
+
+        _checkUpdateBtn.Enabled = false;
+        _installUpdateBtn.Enabled = false;
+        _updateProgressBar.Value = 0;
+        _updateProgressBar.Visible = true;
+
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (IsDisposed) return;
+            _updateProgressBar.Value = p.Percent;
+            _lblUpdateStatus.ForeColor = _theme.Accent;
+            _lblUpdateStatus.Text = p.Stage switch
+            {
+                UpdateStage.Downloading => AppStrings.UpdateDownloading(
+                    _selectedLang,
+                    p.Percent,
+                    (p.BytesReceived / 1048576.0).ToString("0.0"),
+                    (Math.Max(p.TotalBytes, p.BytesReceived) / 1048576.0).ToString("0.0")),
+                UpdateStage.Verifying => AppStrings.UpdateVerifying(_selectedLang),
+                _ => AppStrings.UpdateApplying(_selectedLang)
+            };
+        });
+
+        try
+        {
+            await _updateService.DownloadAndApplyUpdateAsync(
+                _latestUpdate,
+                progress,
+                () =>
+                {
+                    if (!IsDisposed)
+                        BeginInvoke(() => { Close(); _requestAppExit?.Invoke(); });
+                },
+                ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+            {
+                _lblUpdateStatus.ForeColor = _theme.Danger;
+                _lblUpdateStatus.Text = AppStrings.UpdateFailed(_selectedLang, ex.Message);
+                _updateProgressBar.Visible = false;
+                _checkUpdateBtn.Enabled = true;
+                _installUpdateBtn.Enabled = true;
+            }
+        }
+    }
+
+    private async Task ResetChargerDefaultsAsync()
+    {
+        if (_manager is null || !_manager.LatestState.Connected) return;
+        var res = MessageBox.Show(
+            this,
+            AppStrings.ConfirmResetBody(_selectedLang),
+            AppStrings.ConfirmResetTitle(_selectedLang),
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+        if (res != DialogResult.Yes) return;
+
+        _resetChargerBtn.Enabled = false;
+        try
+        {
+            await _manager.ResetSettingsAsync();
+        }
+        finally
+        {
+            if (!IsDisposed)
+                SyncChargerStateToProtocolsAndAbout();
+        }
+    }
+
+    private static void OpenConfigDirectory()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(ConfigStore.DefaultConfigPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            }
+        }
+        catch { }
     }
 
     private void ApplyLanguage()
@@ -844,6 +1494,7 @@ public sealed class SettingsForm : Form
 
         _tabConnBtn.Text = AppStrings.TabConnection(l);
         _tabUiBtn.Text = AppStrings.TabAppearance(l);
+        _tabProtoAboutBtn.Text = AppStrings.TabProtocolsAbout(l);
 
         // Page 1
         _secCredTitle.Text = AppStrings.SecCredentials(l);
@@ -900,6 +1551,26 @@ public sealed class SettingsForm : Form
         _lblShowOverlay.Text = AppStrings.ToggleShowOverlay(l);
         _lblHideFullscreen.Text = AppStrings.ToggleHideFullscreen(l);
         _lblAutoStart.Text = AppStrings.ToggleAutoStart(l);
+        _lblAutoUpdateCheck.Text = AppStrings.ToggleAutoUpdateCheck(l);
+
+        // Page 3
+        _secProtoTitle.Text = AppStrings.SecPortProtocols(l);
+        _resetChargerBtn.Text = AppStrings.BtnResetCharger(l);
+        _lblProtoDescC1.Text = AppStrings.ProtoPortDescC1C2(l);
+        _lblProtoDescC2.Text = AppStrings.ProtoPortDescC1C2(l);
+        _lblProtoDescC3.Text = AppStrings.ProtoPortDescC3A(l);
+        _lblProtoDescA.Text = AppStrings.ProtoPortDescC3A(l);
+        _hintProtoRenegotiate.Text = AppStrings.HintProtoRenegotiate(l);
+
+        _secAboutTitle.Text = AppStrings.SecAboutUpdate(l);
+        _lblAboutRuntime.Text = AppStrings.AboutRuntime(l);
+        if (_checkUpdateBtn.Enabled)
+            _checkUpdateBtn.Text = AppStrings.BtnCheckUpdate(l);
+        _openGitHubBtn.Text = AppStrings.BtnOpenGitHub(l);
+        _openConfigBtn.Text = AppStrings.BtnOpenConfigDir(l);
+
+        SyncChargerStateToProtocolsAndAbout();
+        SyncUpdateInfoToUi();
 
         _saveBtn.Text = AppStrings.BtnSave(l);
         _cancelBtn.Text = AppStrings.BtnCancel(l);
@@ -934,7 +1605,7 @@ public sealed class SettingsForm : Form
         {
             b.NormalBg = t.SurfaceAltBg;
             b.HoverBg = t.SurfaceHoverBg;
-            b.SelectedBg = customSelected ?? t.Accent;
+            b.SelectedBg = customSelected ?? t.AccentButtonBg;
             b.BorderColor = t.Border;
             b.NormalForeColor = t.TextPrimary;
             b.SelectedForeColor = Color.White;
@@ -943,12 +1614,21 @@ public sealed class SettingsForm : Form
 
         StylePill(_tabConnBtn);
         StylePill(_tabUiBtn);
+        StylePill(_tabProtoAboutBtn);
         StylePill(_qrStartBtn);
         StylePill(_copyUrlBtn);
-        StylePill(_applyCloudBtn, t.Success);
+        StylePill(_applyCloudBtn, t.SuccessButtonBg);
         StylePill(_bleScanBtn);
+        StylePill(_resetChargerBtn);
+        StylePill(_checkUpdateBtn);
+        StylePill(_installUpdateBtn, t.SuccessButtonBg);
+        StylePill(_openGitHubBtn);
+        StylePill(_openConfigBtn);
         StylePill(_saveBtn);
         StylePill(_cancelBtn);
+
+        foreach (var b in new[] { _btnC1Pd, _btnC1Pps, _btnC1Ufcs, _btnC2Pd, _btnC2Pps, _btnC2Ufcs, _btnC3Ufcs, _btnC3Scp, _btnAUfcs, _btnAScp })
+            StylePill(b);
 
         foreach (var b in _langBtns.Values) StylePill(b);
         foreach (var b in _appThemeBtns.Values) StylePill(b);
@@ -956,13 +1636,21 @@ public sealed class SettingsForm : Form
         foreach (var b in _modeBtns.Values) StylePill(b);
         foreach (var b in _anchorBtns.Values) StylePill(b);
 
-        foreach (var sw in new[] { _showTokenToggle, _showOverlayToggle, _hideFullscreenToggle, _autoStartToggle })
+        foreach (var sw in new[] { _showTokenToggle, _showOverlayToggle, _hideFullscreenToggle, _autoStartToggle, _autoUpdateCheckToggle })
         {
             sw.OnColor = t.Accent;
             sw.OffColor = t.ToggleOffTrack;
             sw.ThumbColor = t.ToggleThumb;
             sw.Invalidate();
         }
+
+        _aboutIconBox.BackColor = t.SurfaceBg;
+        _updateProgressBar.TrackColor = t.SurfaceHoverBg;
+        _updateProgressBar.FillColor = t.Accent;
+        _releaseNotesBox.BackColor = t.InputBg;
+        _releaseNotesBox.ForeColor = t.TextSecondary;
+        SyncChargerStateToProtocolsAndAbout();
+        SyncUpdateInfoToUi();
 
         foreach (var tb in new[] { _macBox, _bleAddrBox, _tokenBox })
         {
@@ -1178,6 +1866,7 @@ public sealed class SettingsForm : Form
         _config.PollIntervalSeconds = (int)_pollNum.Value;
         _config.ShowTaskbarOverlay = _showOverlayToggle.Checked;
         _config.HideInFullscreen = _hideFullscreenToggle.Checked;
+        _config.CheckUpdatesOnStartup = _autoUpdateCheckToggle.Checked;
 
         try { TaskbarHelper.SetAutoStart(_autoStartToggle.Checked); } catch { }
 
@@ -1187,11 +1876,16 @@ public sealed class SettingsForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (_manager is not null)
+            _manager.StateUpdated -= OnChargerStateUpdated;
         _qrCts?.Cancel();
         _qrCts?.Dispose();
         _scanCts?.Cancel();
         _scanCts?.Dispose();
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
         _qrPicture.Image?.Dispose();
+        _aboutIconBox.Image?.Dispose();
         base.OnFormClosing(e);
     }
 }

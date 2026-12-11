@@ -47,6 +47,7 @@ public static class AppStrings
     public static string MenuLanguage(UiLanguage l) => T(l, "介面語言 (Language)", "Language (介面語言)");
     public static string MenuShowOverlay(UiLanguage l) => T(l, "顯示工作列看板", "Show Taskbar Widget");
     public static string MenuReconnect(UiLanguage l) => T(l, "立即重新連線", "Reconnect Now");
+    public static string MenuUpdateAvailable(UiLanguage l, string tag) => T(l, $"發現新版本 {tag}…", $"Update Available ({tag})…");
     public static string MenuExit(UiLanguage l) => T(l, "結束", "Exit");
 
     // Themes
@@ -63,6 +64,11 @@ public static class AppStrings
     public static string TipRefresh(UiLanguage l) => T(l, "立即刷新", "Refresh Now");
     public static string TipPin(UiLanguage l) => T(l, "釘選視窗", "Pin Window");
     public static string TipSettings(UiLanguage l) => T(l, "設定", "Settings");
+    public static string TipSettingsUpdate(UiLanguage l, string tag) => T(l, $"設定（有新版本 {tag} 可更新）", $"Settings (Update {tag} available)");
+    public static string TipPortProtocols(UiLanguage l) => T(l, "快充協議開關", "Fast-Charge Protocols");
+    public static string TipPortTimer(UiLanguage l) => T(l, "定時關閉", "Auto-Off Timer");
+    public static string ProtoMenuHint(UiLanguage l) => T(l, "切換時該口將短暫重新握手", "Port re-negotiates on toggle");
+    public static string ProtoUnsupportedFw(UiLanguage l) => T(l, "需韌體 2.1.2_0040 以上支援分口協議", "Requires FW ≥ 2.1.2_0040");
     public static string ActivePortsSummary(UiLanguage l, int activeCount, SceneMode mode)
         => T(l, $"{activeCount} 口輸出中 · {SceneModeLabel(l, mode)}", $"{activeCount} active · {SceneModeLabel(l, mode)}");
     public static string WaitingBle(UiLanguage l) => T(l, "等待藍牙連線", "Waiting for BLE");
@@ -103,6 +109,7 @@ public static class AppStrings
     public static string SettingsTitle(UiLanguage l) => T(l, "CUKTECH 10 Ultra 設定", "CUKTECH 10 Ultra Settings");
     public static string TabConnection(UiLanguage l) => T(l, "藍牙配對與 Token", "BLE & Token");
     public static string TabAppearance(UiLanguage l) => T(l, "外觀與工作列", "Appearance & Taskbar");
+    public static string TabProtocolsAbout(UiLanguage l) => T(l, "協議與關於", "Protocols & About");
 
     public static string SecCredentials(UiLanguage l) => T(l, "裝置連線憑證", "Device Credentials");
     public static string LblMac(UiLanguage l) => T(l, "裝置 MAC", "Device MAC");
@@ -161,6 +168,38 @@ public static class AppStrings
     public static string ToggleShowOverlay(UiLanguage l) => T(l, "顯示工作列即時看板", "Show taskbar real-time widget");
     public static string ToggleHideFullscreen(UiLanguage l) => T(l, "全螢幕應用程式時自動隱藏", "Auto-hide during fullscreen apps");
     public static string ToggleAutoStart(UiLanguage l) => T(l, "Windows 開機自動啟動", "Start automatically with Windows");
+    public static string ToggleAutoUpdateCheck(UiLanguage l) => T(l, "啟動時自動檢查 GitHub 新版本", "Check GitHub for updates on startup");
+
+    // Protocols & About Tab
+    public static string SecPortProtocols(UiLanguage l) => T(l, "各埠快充協議控制（即時生效）", "Per-Port Fast-Charge Protocols (Instant)");
+    public static string ProtoConnectedStatus(UiLanguage l, string fw) => T(l, $"● 已連線 · FW {fw}（點擊按鈕即時切換）", $"● Connected · FW {fw} (click to toggle)");
+    public static string ProtoDisconnectedStatus(UiLanguage l) => T(l, "○ 尚未連線至充電器，連線後即可即時切換各口協議", "○ Charger offline — connect via BLE to toggle protocols");
+    public static string ProtoPortDescC1C2(UiLanguage l) => T(l, "支援 PD / PPS / UFCS", "Supports PD / PPS / UFCS");
+    public static string ProtoPortDescC3A(UiLanguage l) => T(l, "支援 UFCS / SCP", "Supports UFCS / SCP");
+    public static string HintProtoRenegotiate(UiLanguage l) => T(l, "切換協議時該輸出埠將短暫重新握手（支援韌體 ≥ 2.1.2_0040）；未定義位元將自動保留。", "Toggling a protocol briefly re-negotiates that port (FW ≥ 2.1.2_0040); unknown firmware bits are preserved.");
+    public static string BtnResetCharger(UiLanguage l) => T(l, "恢復充電器預設", "Reset Charger Defaults");
+    public static string ConfirmResetTitle(UiLanguage l) => T(l, "確認恢復預設", "Reset Charger Settings");
+    public static string ConfirmResetBody(UiLanguage l) => T(l, "確定要將充電器所有協議與螢幕設定恢復為出廠預設值嗎？", "Reset all charger protocol and screen settings to factory defaults?");
+
+    public static string SecAboutUpdate(UiLanguage l) => T(l, "版本資訊與自動更新", "About & Software Updates");
+    public static string AboutSoftwareVer(UiLanguage l, string ver) => T(l, $"軟體版本：{ver}", $"App Version: {ver}");
+    public static string AboutChargerFw(UiLanguage l, string fw) => T(l, $"充電器韌體：{(string.IsNullOrWhiteSpace(fw) ? "未連線" : fw)}", $"Charger FW: {(string.IsNullOrWhiteSpace(fw) ? "Offline" : fw)}");
+    public static string AboutRuntime(UiLanguage l) => T(l, "執行環境：Windows 11 · .NET 10 (x64)", "Runtime: Windows 11 · .NET 10 (x64)");
+    public static string BtnCheckUpdate(UiLanguage l) => T(l, "檢查新版本", "Check for Updates");
+    public static string BtnCheckingUpdate(UiLanguage l) => T(l, "檢查中…", "Checking…");
+    public static string BtnInstallUpdate(UiLanguage l, string tag) => T(l, $"下載並更新至 {tag}", $"Update & Restart ({tag})");
+    public static string BtnOpenGitHub(UiLanguage l) => T(l, "GitHub 專案頁", "GitHub Repo");
+    public static string BtnOpenConfigDir(UiLanguage l) => T(l, "設定資料夾", "Config Folder");
+    public static string UpdateIdleTip(UiLanguage l) => T(l, "點擊「檢查新版本」可從 GitHub Releases 檢查並一鍵更新。", "Check GitHub Releases for the latest version and one-click OTA update.");
+    public static string UpdateUpToDate(UiLanguage l, string tag) => T(l, $"目前已是最新版本（{tag}）。", $"You are up to date ({tag}).");
+    public static string UpdateAvailableMsg(UiLanguage l, string tag, string sizeMb) => T(l, $"發現新版本 {tag}（{sizeMb} MB）！點擊上方更新按鈕即可自動下載、SHA-256 校驗並重啟。", $"New version {tag} ({sizeMb} MB) available! Click 'Update & Restart' above to download, verify SHA-256, and restart.");
+    public static string UpdateDownloading(UiLanguage l, int pct, string mbDone, string mbTotal) => T(l, $"正在下載更新… {pct}%（{mbDone} / {mbTotal} MB）", $"Downloading update… {pct}% ({mbDone} / {mbTotal} MB)");
+    public static string UpdateVerifying(UiLanguage l) => T(l, "正在驗證 SHA-256 數位雜湊…", "Verifying SHA-256 checksum…");
+    public static string UpdateApplying(UiLanguage l) => T(l, "校驗通過，正在套用更新並重新啟動…", "Verified! Applying update and restarting…");
+    public static string UpdateFailed(UiLanguage l, string err) => T(l, $"更新失敗：{err}", $"Update failed: {err}");
+    public static string UpdateManualFallback(UiLanguage l, string err) => T(l, $"目前目錄無寫入權限（{err}），已為您開啟瀏覽器下載頁面。", $"Directory not writable ({err}). Opened release page in browser.");
+    public static string UpdateBalloonTitle(UiLanguage l, string tag) => T(l, $"發現新版本 {tag}", $"Update Available: {tag}");
+    public static string UpdateBalloonBody(UiLanguage l) => T(l, "點擊此通知或開啟設定即可一鍵下載校驗並自動更新。", "Click here or open Settings to download, verify, and restart.");
 
     public static string BtnSave(UiLanguage l) => T(l, "儲存並套用", "Save & Apply");
     public static string BtnCancel(UiLanguage l) => T(l, "取消", "Cancel");

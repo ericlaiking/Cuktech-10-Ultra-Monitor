@@ -28,12 +28,12 @@
 ![Windows 11 Taskbar Overlay Preview](docs/taskbar_preview.png)
 
 ### 2. Win11 風格詳細儀表板與控制面板（深/淺色 · 繁體中文 / English）
-點擊工作列看板或系統匣圖示即可彈出圓角儀表板，即時顯示總功率波形、四口電參（W / V / A / 快充協議），並直接操作單口開關、定時關閉、功率分配模式與螢幕設定。
+點擊工作列看板或系統匣圖示即可彈出圓角儀表板，即時顯示總功率波形、四口電參（W / V / A / 快充協議），並直接操作單口開關、**各埠快充協議快捷開關（`⚡`）**、定時關閉、功率分配模式與螢幕設定。
 
 ![Flyout Dashboard Dark & Light Preview](docs/flyout_preview.png)
 
-### 3. 設定與配對介面（內建小米掃碼取 Token & 本地藍牙掃描）
-免裝額外工具，直接在設定視窗內透過小米帳號 QR Code 一次性拉取設備 MAC 與 24 位 BLE Token，儲存後即 **100% 本地離線直連藍牙**；同時提供語言、主題與工作列排版即時預覽。
+### 3. 設定、分口協議矩陣與一鍵更新（內建小米掃碼取 Token · App OTA）
+免裝額外工具，直接在設定視窗內完成小米帳號 QR Code 一次性拉取 MAC 與 24 位 Token（儲存後 **100% 本地離線直連**）、外觀主題與工作列排版即時預覽、**C1/C2/C3/USB-A 分口快充協議即時控制**，以及 **GitHub Release 檢查更新與 SHA-256 校驗一鍵自動更新（App OTA）**。
 
 ![Settings Window Preview](docs/settings_preview.png)
 
@@ -48,7 +48,8 @@
 | **Win11 工作列原生融合** | 以 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 子視窗內嵌，**點選「開始」不會消失**、**展開右下角 `^` 圖示清單不閃爍**、全螢幕遊戲/影片自然隱藏；支援 **Alt + 左鍵拖曳** 微調位置並**跨螢幕拖曳至副螢幕工作列**（自動適配 DPI 並記憶螢幕）。 |
 | **高辨識系統匣功率圖示** | 滿版圓角方形系統匣功率徽章，依輸出瓦數自動切換高對比語意底色，並針對 Windows 100%–200% DPI 縮放以 1:1 像素置中繪製大字體瓦數。 |
 | **3 種工作列顯示模式** | **動態展開**（預設，空間不足自動轉 2×2 緊湊格，停充保留 2.5 秒防抖）／**固定四口**／**精簡瓦數**。 |
-| **完整雙向控制** | 支援 C1/C2/C3/USB-A 單口獨立開關、單口定時關閉（30–240 分鐘）、4 種功率分配模式（AI智能 / 數碼生態 / 極速單充 / 均衡輸出）、USB-A 小電流模式、螢幕熄屏 / 空閒熄屏 / 方向鎖定。 |
+| **完整雙向控制** | 支援 C1/C2/C3/USB-A 單口獨立開關、單口定時關閉（30–240 分鐘）、**各埠獨立快充協議開關（C1/C2：`PD/PPS/UFCS`，C3/A：`UFCS/SCP`，採位元保留寫入）**、4 種功率分配模式（AI智能 / 數碼生態 / 極速單充 / 均衡輸出）、USB-A 小電流、螢幕設定與恢復充電器預設。 |
+| **版本資訊與一鍵 OTA** | 設定頁即時呈現軟體版號與充電器韌體版號；支援啟動靜默檢查或手動向 GitHub Releases 檢查更新，透過 **原生 SHA-256 校驗 + Windows 執行中無縫替換重啟** 一鍵升級（免外部腳本）。 |
 | **全局中英切換與主題** | 支援 **繁體中文 / English** 一鍵切換；視窗與工作列皆可獨立設定 **跟隨系統 / 深色 / 淺色** 主題。 |
 | **高可用連線管理** | 斷線指數退避自動重連、Windows 休眠喚醒自動重連、`explorer.exe` 重啟自動重新掛載工作列。 |
 
@@ -68,14 +69,16 @@ flowchart TB
         Spec["Layer 3: MIoT-BLE Spec v2\nBinary TLV Encoder / Decoder"]
         Model["Layer 4: Charger Models\n4-Port Bitfields, Protocols & Controls"]
         Cloud["XiaomiCloudQrClient\nOne-Time QR Login (RC4 + SHA1)"]
+        UpdMeta["ReleaseMetadataParser\nSemVer & GitHub SHA-256 Digest"]
     end
 
     subgraph App["Cuktech.App (Windows 11 Native WinForms + WinRT)"]
         BLE["WinRtBleTransport\nBluetoothLEAdvertisementWatcher & GATT"]
         Mgr["ChargerConnectionManager\nAuto-Reconnect, Wake Resume, 60s History"]
-        Overlay["TaskbarOverlayForm\nShell_TrayWnd WS_CHILD + UxTheme ClearType"]
-        Flyout["FlyoutDashboardForm\nSparkline, Port Controls & Theme Toggle"]
-        Settings["SettingsForm\nQR Token Fetch, BLE Scan & Preferences"]
+        Ota["AppUpdateService\nGitHub Release Check & In-Place App OTA"]
+        Overlay["TaskbarOverlayForm\nShell_TrayWnd / SecondaryTray + ClearType"]
+        Flyout["FlyoutDashboardForm\nSparkline, Port Controls & Protocol Menu"]
+        Settings["SettingsForm\nQR Token, Appearance, Protocols & About"]
     end
 
     GATT <--> BLE
@@ -83,8 +86,9 @@ flowchart TB
     Model <--> Mgr
     Mgr --> Overlay
     Mgr --> Flyout
+    Mgr <--> Settings
     Cloud --> Settings
-    Settings --> Mgr
+    UpdMeta --> Ota --> Settings
 ```
 
 ---
@@ -106,6 +110,7 @@ flowchart TB
 - **左鍵點擊工作列看板 / 系統匣圖示**：展開或收合詳細儀表板。
 - **右鍵點擊工作列看板 / 系統匣圖示**：快速切換顯示模式、主題、中英文或立即重連。
 - **按住 `Alt` + 左鍵拖曳工作列看板**：自由調整在工作列上的水平位置，或直接跨螢幕拖曳至第 2 / 第 3 副螢幕工作列（拔除副螢幕時自動退回主螢幕）。
+- **點擊儀表板各埠 `⚡` 按鈕**：快速開關該埠支援的快充協議（`PD` / `PPS` / `UFCS` / `SCP`）；設定視窗「協議與關於」分頁亦提供完整四口協議矩陣與一鍵檢查/套用新版軟體更新。
 - **釘選按鈕（`📌`）**：讓詳細儀表板固定顯示在桌面上，不會因點擊外部而自動收起。
 
 ---
@@ -142,12 +147,13 @@ dotnet publish src/Cuktech.App/Cuktech.App.csproj -c Release -r win-x64 `
 │   │   ├── Client/                      # IBleTransport, CuktechUltraClient
 │   │   ├── Cloud/                       # XiaomiCloudQrClient（一次性掃碼取 Token）
 │   │   ├── Config/                      # ~/.cuktech-ultra/config.json 讀寫
-│   │   ├── Device/                      # 屬性表、位域編解碼、MiBeacon 解析
-│   │   └── Protocol/                    # MiBleCrypto, ParcelChannel, SpecV2
+│   │   ├── Device/                      # 屬性表、位域編解碼、分口協議 RMW、MiBeacon 解析
+│   │   ├── Protocol/                    # MiBleCrypto, ParcelChannel, SpecV2
+│   │   └── Updates/                     # ReleaseMetadataParser（SemVer / SHA-256 解析）
 │   └── Cuktech.App/                     # Windows 11 原生 BLE 與 Fluent UI
 │       ├── Assets/app.ico               # 多解析度充電主題應用程式圖示
 │       ├── Ble/WinRtBleTransport.cs     # Windows WinRT BLE 掃描與 GATT 實作
-│       ├── Services/                    # ChargerConnectionManager 連線與重連管理
+│       ├── Services/                    # ChargerConnectionManager, AppUpdateService (OTA)
 │       └── UI/                          # TaskbarOverlayForm, FlyoutDashboardForm,
 │                                        # SettingsForm, CrispLayeredCanvas, FluentControls,
 │                                        # UiTheme, AppStrings, TaskbarHelper

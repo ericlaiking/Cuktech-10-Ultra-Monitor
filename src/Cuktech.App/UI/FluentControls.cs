@@ -276,6 +276,18 @@ public sealed class FluentPillButton : Control
     public Color NormalForeColor { get; set; } = Color.FromArgb(241, 245, 249);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color SelectedForeColor { get; set; } = Color.White;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color? NotificationDotColor
+    {
+        get => _notificationDotColor;
+        set
+        {
+            if (_notificationDotColor == value) return;
+            _notificationDotColor = value;
+            Invalidate();
+        }
+    }
+    private Color? _notificationDotColor;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool Selected
@@ -350,6 +362,17 @@ public sealed class FluentPillButton : Control
             FormatFlags = StringFormatFlags.NoWrap
         };
         g.DrawString(Text, Font, textBrush, rect, sf);
+
+        if (_notificationDotColor.HasValue)
+        {
+            float dotSz = 6.5f;
+            float dx = Width - dotSz - 2.5f;
+            float dy = 2.5f;
+            using var ringBr = new SolidBrush(bg);
+            g.FillEllipse(ringBr, dx - 1.2f, dy - 1.2f, dotSz + 2.4f, dotSz + 2.4f);
+            using var dotBr = new SolidBrush(_notificationDotColor.Value);
+            g.FillEllipse(dotBr, dx, dy, dotSz, dotSz);
+        }
     }
 }
 
@@ -415,5 +438,65 @@ public sealed class FluentBadge : Control
         using var tb = new SolidBrush(PillTextColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(Text, Font, tb, rect, sf);
+    }
+}
+
+/// <summary>
+/// Clean Windows 11 Fluent rounded progress bar for OTA downloads.
+/// </summary>
+public sealed class FluentProgressBar : Control
+{
+    private int _value;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int Value
+    {
+        get => _value;
+        set
+        {
+            int clamped = Math.Clamp(value, 0, 100);
+            if (_value == clamped) return;
+            _value = clamped;
+            Invalidate();
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color TrackColor { get; set; } = Color.FromArgb(42, 48, 62);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color FillColor { get; set; } = Color.FromArgb(2, 132, 199);
+
+    public FluentProgressBar()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Height = 8;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        using var b = new SolidBrush(FluentGraphics.ResolveOpaqueBackdrop(this));
+        e.Graphics.FillRectangle(b, ClientRectangle);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        var trackRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        float radius = trackRect.Height / 2f;
+        using var trackPath = FluentGraphics.CreateRoundedRect(trackRect, radius);
+        using (var tb = new SolidBrush(TrackColor))
+            g.FillPath(tb, trackPath);
+
+        if (_value > 0)
+        {
+            float fillW = Math.Max(trackRect.Height, trackRect.Width * (_value / 100f));
+            var fillRect = new RectangleF(trackRect.Left, trackRect.Top, Math.Min(trackRect.Width, fillW), trackRect.Height);
+            using var fillPath = FluentGraphics.CreateRoundedRect(fillRect, radius);
+            using var fb = new SolidBrush(FillColor);
+            g.FillPath(fb, fillPath);
+        }
     }
 }

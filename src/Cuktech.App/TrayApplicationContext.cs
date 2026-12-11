@@ -5,6 +5,7 @@ using Cuktech.App.Services;
 using Cuktech.App.UI;
 using Cuktech.Core.Config;
 using Cuktech.Core.Device;
+using Cuktech.Core.Updates;
 
 namespace Cuktech.App;
 
@@ -14,14 +15,17 @@ public sealed class TrayApplicationContext : ApplicationContext
     private static extern bool DestroyIcon(IntPtr handle);
 
     private readonly ChargerConnectionManager _manager;
+    private readonly AppUpdateService _updateService = new();
     private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _contextMenu;
     private readonly TaskbarOverlayForm _overlay;
     private readonly FlyoutDashboardForm _flyout;
     private SettingsForm? _settingsForm;
+    private ReleaseUpdateInfo? _availableUpdate;
 
     private readonly ToolStripMenuItem _openDashItem;
     private readonly ToolStripMenuItem _settingsItem;
+    private readonly ToolStripMenuItem _updateMenuItem;
     private readonly ToolStripMenuItem _modeMenu;
     private readonly ToolStripMenuItem _modeCItem;
     private readonly ToolStripMenuItem _modeBItem;
@@ -58,7 +62,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _manager = new ChargerConnectionManager(config);
 
         _overlay = new TaskbarOverlayForm(_manager);
-        _flyout = new FlyoutDashboardForm(_manager, OpenSettings, OnQuickThemeChanged);
+        _flyout = new FlyoutDashboardForm(_manager, () => OpenSettings(0), OnQuickThemeChanged);
 
         _modeCItem = new ToolStripMenuItem("", null, (_, _) => SetDisplayMode(TaskbarDisplayMode.DynamicCompact));
         _modeBItem = new ToolStripMenuItem("", null, (_, _) => SetDisplayMode(TaskbarDisplayMode.FourPortGrid));
@@ -85,13 +89,15 @@ public sealed class TrayApplicationContext : ApplicationContext
         });
 
         _openDashItem = new ToolStripMenuItem("", null, (_, _) => ToggleFlyoutFromTray());
-        _settingsItem = new ToolStripMenuItem("", null, (_, _) => OpenSettings());
+        _settingsItem = new ToolStripMenuItem("", null, (_, _) => OpenSettings(0));
+        _updateMenuItem = new ToolStripMenuItem("", null, (_, _) => OpenSettings(2)) { Visible = false };
         _reconnectItem = new ToolStripMenuItem("", null, (_, _) => _manager.ReconnectNow());
         _exitItem = new ToolStripMenuItem("", null, (_, _) => ExitApp());
 
         _contextMenu = new ContextMenuStrip();
         _contextMenu.Items.Add(_openDashItem);
         _contextMenu.Items.Add(_settingsItem);
+        _contextMenu.Items.Add(_updateMenuItem);
         _contextMenu.Items.Add(new ToolStripSeparator());
         _contextMenu.Items.Add(_modeMenu);
         _contextMenu.Items.Add(_themeMenu);
@@ -111,6 +117,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             if (e.Button == MouseButtons.Left)
                 ToggleFlyoutFromTray();
+        };
+        _trayIcon.BalloonTipClicked += (_, _) =>
+        {
+            if (_availableUpdate?.IsUpdateAvailable == true)
+                OpenSettings(2);
         };
 
         _overlay.LeftClicked += OnOverlayLeftClicked;
@@ -141,10 +152,47 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 timer.Stop();
                 timer.Dispose();
-                OpenSettings();
+                OpenSettings(0);
             };
             timer.Start();
         }
+
+        if (_manager.Config.CheckUpdatesOnStartup)
+        {
+            ScheduleStartupUpdateCheck();
+        }
+    }
+
+    private void ScheduleStartupUpdateCheck()
+    {
+        var timer = new System.Windows.Forms.Timer { Interval = 6500 };
+        timer.Tick += async (_, _) =>
+        {
+            timer.Stop();
+            timer.Dispose();
+            try
+            {
+                var info = await _updateService.CheckForUpdateAsync();
+                if (info.IsUpdateAvailable)
+                {
+                    _availableUpdate = info;
+                    _flyout.SetUpdateAvailable(info.TagName);
+                    ApplyMenuLocalizationAndChecks();
+
+                    var l = _manager.Config.Language;
+                    _trayIcon.ShowBalloonTip(
+                        5000,
+                        AppStrings.UpdateBalloonTitle(l, info.TagName),
+                        AppStrings.UpdateBalloonBody(l),
+                        ToolTipIcon.Info);
+                }
+            }
+            catch
+            {
+                // Silent background check — never disturb user if offline or rate-limited
+            }
+        };
+        timer.Start();
     }
 
     private void OnQuickThemeChanged(AppThemeMode mode)
@@ -208,10 +256,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.ShowAnchoredAbove(anchor);
     }
 
-    private void OpenSettings()
+    private void OpenSettings(int initialTab = 0)
     {
         if (_settingsForm is not null && !_settingsForm.IsDisposed)
         {
+            _settingsForm.SelectTab(initialTab);
             _settingsForm.BringToFront();
             _settingsForm.Activate();
             return;
@@ -222,24 +271,30 @@ public sealed class TrayApplicationContext : ApplicationContext
         string prevTok = _manager.Config.Token;
         int prevPoll = _manager.Config.PollIntervalSeconds;
 
-        _settingsForm = new SettingsForm(_manager.Config, updatedCfg =>
-        {
-            bool connectionChanged =
-                !string.Equals(prevMac, updatedCfg.Mac, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(prevBle, updatedCfg.BleAddress, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(prevTok, updatedCfg.Token, StringComparison.Ordinal) ||
-                prevPoll != updatedCfg.PollIntervalSeconds;
-
-            if (connectionChanged)
-                _manager.UpdateConfig(updatedCfg, save: true);
-            else
+        _settingsForm = new SettingsForm(
+            _manager.Config,
+            updatedCfg =>
             {
-                ConfigStore.Save(updatedCfg);
-                _manager.RefreshLocalizedStatus();
-            }
+                bool connectionChanged =
+                    !string.Equals(prevMac, updatedCfg.Mac, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(prevBle, updatedCfg.BleAddress, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(prevTok, updatedCfg.Token, StringComparison.Ordinal) ||
+                    prevPoll != updatedCfg.PollIntervalSeconds;
 
-            RefreshMenusAndUi();
-        });
+                if (connectionChanged)
+                    _manager.UpdateConfig(updatedCfg, save: true);
+                else
+                {
+                    ConfigStore.Save(updatedCfg);
+                    _manager.RefreshLocalizedStatus();
+                }
+
+                RefreshMenusAndUi();
+            },
+            manager: _manager,
+            updateService: _updateService,
+            requestAppExit: ExitApp,
+            initialTab: initialTab);
         _settingsForm.Show();
     }
 
@@ -249,6 +304,15 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _openDashItem.Text = AppStrings.MenuOpenDashboard(l);
         _settingsItem.Text = AppStrings.MenuSettings(l);
+        if (_availableUpdate?.IsUpdateAvailable == true)
+        {
+            _updateMenuItem.Text = AppStrings.MenuUpdateAvailable(l, _availableUpdate.TagName);
+            _updateMenuItem.Visible = true;
+        }
+        else
+        {
+            _updateMenuItem.Visible = false;
+        }
         _modeMenu.Text = AppStrings.MenuDisplayMode(l);
         _modeCItem.Text = AppStrings.MenuModeC(l);
         _modeBItem.Text = AppStrings.MenuModeB(l);

@@ -138,6 +138,7 @@ public sealed class ChargerState
     public bool ScreenDirectionLock { get; set; }
     public LegacyProtocolSwitches ProtocolV1 { get; set; } = new();
     public ExtendedProtocolSwitches ProtocolV2 { get; set; } = new();
+    public uint ProtocolV2Raw { get; set; } = 0x03030F0Fu;
     public bool SpecV2Supported { get; set; } = true;
 
     public double TotalPowerW
@@ -176,6 +177,7 @@ public sealed class ChargerState
                 ScreenDirectionLock,
                 ProtocolV1,
                 ProtocolV2,
+                ProtocolV2Raw,
                 SpecV2Supported
             );
         }
@@ -293,8 +295,12 @@ public sealed class ChargerState
                     ScreenDirectionLock = Convert.ToInt32(prop.Value) != 0;
                     break;
                 case ChargerConstants.PiidProtocolCtlExtend:
-                    ProtocolV2 = ChargerCodecs.DecodeProtocolCtlExtend(Convert.ToUInt32(prop.Value));
+                {
+                    uint raw = Convert.ToUInt32(prop.Value);
+                    ProtocolV2Raw = raw;
+                    ProtocolV2 = ChargerCodecs.DecodeProtocolCtlExtend(raw);
                     break;
+                }
             }
         }
     }
@@ -320,6 +326,7 @@ public sealed record ChargerStateSnapshot(
     bool ScreenDirectionLock,
     LegacyProtocolSwitches ProtocolV1,
     ExtendedProtocolSwitches ProtocolV2,
+    uint ProtocolV2Raw,
     bool SpecV2Supported
 )
 {
@@ -469,12 +476,18 @@ public static class ChargerCodecs
         );
     }
 
-    public static uint EncodeProtocolCtlExtend(ExtendedProtocolSwitches s)
+    public static uint EncodeProtocolCtlExtend(ExtendedProtocolSwitches s, uint baseRaw = 0)
     {
-        uint c1 = 0x08u | (s.C1Ufcs ? 4u : 0u) | (s.C1Pps ? 2u : 0u) | (s.C1Pd ? 1u : 0u);
-        uint c2 = 0x08u | (s.C2Ufcs ? 4u : 0u) | (s.C2Pps ? 2u : 0u) | (s.C2Pd ? 1u : 0u);
-        uint c3 = (s.C3Scp ? 2u : 0u) | (s.C3Ufcs ? 1u : 0u);
-        uint a = (s.AScp ? 2u : 0u) | (s.AUfcs ? 1u : 0u);
+        // Read-modify-write: preserve any unknown high bits returned by newer charger firmware
+        uint c1Keep = baseRaw & 0xF8u;
+        uint c2Keep = (baseRaw >> 8) & 0xF8u;
+        uint c3Keep = (baseRaw >> 16) & 0xFCu;
+        uint aKeep = (baseRaw >> 24) & 0xFCu;
+
+        uint c1 = c1Keep | 0x08u | (s.C1Ufcs ? 4u : 0u) | (s.C1Pps ? 2u : 0u) | (s.C1Pd ? 1u : 0u);
+        uint c2 = c2Keep | 0x08u | (s.C2Ufcs ? 4u : 0u) | (s.C2Pps ? 2u : 0u) | (s.C2Pd ? 1u : 0u);
+        uint c3 = c3Keep | (s.C3Scp ? 2u : 0u) | (s.C3Ufcs ? 1u : 0u);
+        uint a = aKeep | (s.AScp ? 2u : 0u) | (s.AUfcs ? 1u : 0u);
         return (a << 24) | (c3 << 16) | (c2 << 8) | c1;
     }
 

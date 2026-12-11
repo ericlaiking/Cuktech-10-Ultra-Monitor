@@ -99,6 +99,12 @@ public sealed record UiTheme(
     }
 
     /// <summary>
+    /// High-contrast solid fill colors for white-text buttons in both Dark and Light themes.
+    /// </summary>
+    public Color AccentButtonBg => IsLight ? Accent : Color.FromArgb(2, 132, 199);
+    public Color SuccessButtonBg => IsLight ? Success : Color.FromArgb(16, 158, 102);
+
+    /// <summary>
     /// Power-tier semantic color for immediate visual wattage feedback:
     /// Cyan (&lt;12W), Emerald (12–40W), Amber (40–80W), Coral (&gt;=80W).
     /// </summary>
