@@ -317,4 +317,88 @@ public class ProtocolTests
         var older = Cuktech.Core.Updates.ReleaseMetadataParser.ParseGitHubLatestRelease(sampleJson, new Version(1, 3, 0));
         Assert.False(older.IsUpdateAvailable);
     }
+
+    [Fact]
+    public void TaskbarIntervalSolver_PreventsOverlapOnLeftAlignedCenteredAndCrowdedTaskbars()
+    {
+        // Case 1: Left-aligned Win11 taskbar (Start + Search + Apps from x=0..1600, Tray from x=2300..2560)
+        var leftOccupied = new Cuktech.Core.Layout.HorizontalInterval[]
+        {
+            new(0, 48),       // Start button
+            new(52, 220),     // Search
+            new(224, 1600),   // App icons
+            new(2300, 2560)   // System tray
+        };
+        var leftFree = Cuktech.Core.Layout.TaskbarIntervalSolver.ComputeFreeSlots(0, 2560, leftOccupied, safetyPaddingPx: 6, edgeInsetPx: 4);
+        Assert.Single(leftFree);
+        Assert.Equal(1606, leftFree[0].Left);
+        Assert.Equal(2294, leftFree[0].Right);
+
+        // Even if user chose TaskbarLeft anchor (x=6), solver MUST snap into [1606..2294] and NEVER overlap Start!
+        var placementLeft = Cuktech.Core.Layout.TaskbarIntervalSolver.ResolvePlacement(
+            leftFree,
+            Cuktech.Core.Config.TaskbarAnchorSide.TaskbarLeft,
+            offsetX: 6,
+            trayLeft: 2300,
+            taskbarLeft: 0,
+            [(Cuktech.Core.Layout.TaskbarFitTier.Full, 230)]);
+        Assert.True(placementLeft.CanFit);
+        Assert.Equal(Cuktech.Core.Layout.TaskbarFitTier.Full, placementLeft.Tier);
+        Assert.True(placementLeft.ScreenX >= 1606);
+        Assert.True(placementLeft.ScreenX + 230 <= 2294);
+
+        // Case 2: Crowded taskbar (apps reach x=2190, Tray at x=2300 -> only ~98px free -> degrades to UltraCompact 84px!)
+        var crowdedOccupied = new Cuktech.Core.Layout.HorizontalInterval[]
+        {
+            new(0, 2190),
+            new(2300, 2560)
+        };
+        var crowdedFree = Cuktech.Core.Layout.TaskbarIntervalSolver.ComputeFreeSlots(0, 2560, crowdedOccupied, safetyPaddingPx: 6, edgeInsetPx: 4);
+        var degraded = Cuktech.Core.Layout.TaskbarIntervalSolver.ResolvePlacement(
+            crowdedFree,
+            Cuktech.Core.Config.TaskbarAnchorSide.TrayLeft,
+            offsetX: 6,
+            trayLeft: 2300,
+            taskbarLeft: 0,
+            [
+                (Cuktech.Core.Layout.TaskbarFitTier.Full, 260),
+                (Cuktech.Core.Layout.TaskbarFitTier.PowerBar, 170),
+                (Cuktech.Core.Layout.TaskbarFitTier.UltraCompact, 84)
+            ]);
+        Assert.True(degraded.CanFit);
+        Assert.Equal(Cuktech.Core.Layout.TaskbarFitTier.UltraCompact, degraded.Tier);
+        Assert.True(degraded.ScreenX >= 2196);
+        Assert.True(degraded.ScreenX + 84 <= 2294);
+
+        // Case 3: Completely full taskbar (apps reach x=2240, Tray at x=2300 -> only 48px free -> NoFit -> evacuate/hide!)
+        var fullOccupied = new Cuktech.Core.Layout.HorizontalInterval[]
+        {
+            new(0, 2240),
+            new(2300, 2560)
+        };
+        var fullFree = Cuktech.Core.Layout.TaskbarIntervalSolver.ComputeFreeSlots(0, 2560, fullOccupied, safetyPaddingPx: 6, edgeInsetPx: 4);
+        var noFit = Cuktech.Core.Layout.TaskbarIntervalSolver.ResolvePlacement(
+            fullFree,
+            Cuktech.Core.Config.TaskbarAnchorSide.TrayLeft,
+            offsetX: 6,
+            trayLeft: 2300,
+            taskbarLeft: 0,
+            [(Cuktech.Core.Layout.TaskbarFitTier.UltraCompact, 84)]);
+        Assert.False(noFit.CanFit);
+        Assert.Equal(Cuktech.Core.Layout.TaskbarFitTier.NoFit, noFit.Tier);
+
+        // Case 4: Centered taskbar has BOTH left and right free slots
+        var centeredOccupied = new Cuktech.Core.Layout.HorizontalInterval[]
+        {
+            new(0, 120),      // Widgets
+            new(900, 1660),   // Centered Start + Apps
+            new(2300, 2560)   // Tray
+        };
+        var centeredFree = Cuktech.Core.Layout.TaskbarIntervalSolver.ComputeFreeSlots(0, 2560, centeredOccupied, safetyPaddingPx: 6, edgeInsetPx: 4);
+        Assert.Equal(2, centeredFree.Count);
+        Assert.Equal(126, centeredFree[0].Left);
+        Assert.Equal(894, centeredFree[0].Right);
+        Assert.Equal(1666, centeredFree[1].Left);
+        Assert.Equal(2294, centeredFree[1].Right);
+    }
 }

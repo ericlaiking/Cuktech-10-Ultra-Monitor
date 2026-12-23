@@ -251,14 +251,41 @@ public sealed class FluentToggleSwitch : Control
     }
 }
 
+public enum FluentGlyph
+{
+    None = 0,
+    ThemeAuto,
+    ThemeDark,
+    ThemeLight,
+    Refresh,
+    Pin,
+    Settings,
+    Bolt,
+    Timer
+}
+
 /// <summary>
-/// Sleek rounded pill button with hover and selected highlight states and seamless opaque corner blending.
+/// Sleek rounded pill button with hover and selected highlight states, crisp GDI+ vector glyphs,
+/// and seamless opaque corner blending.
 /// </summary>
 public sealed class FluentPillButton : Control
 {
     private bool _hovered;
     private bool _pressed;
     private bool _selected;
+    private FluentGlyph _glyph;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public FluentGlyph Glyph
+    {
+        get => _glyph;
+        set
+        {
+            if (_glyph == value) return;
+            _glyph = value;
+            Invalidate();
+        }
+    }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int CornerRadius { get; set; } = 7;
@@ -353,15 +380,22 @@ public sealed class FluentPillButton : Control
         Color fg = _selected ? SelectedForeColor : NormalForeColor;
         if (!Enabled) fg = Color.FromArgb(120, fg);
 
-        using var textBrush = new SolidBrush(fg);
-        using var sf = new StringFormat
+        if (_glyph != FluentGlyph.None && string.IsNullOrEmpty(Text))
         {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-            Trimming = StringTrimming.EllipsisCharacter,
-            FormatFlags = StringFormatFlags.NoWrap
-        };
-        g.DrawString(Text, Font, textBrush, rect, sf);
+            DrawVectorGlyph(g, _glyph, rect, fg);
+        }
+        else
+        {
+            using var textBrush = new SolidBrush(fg);
+            using var sf = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap
+            };
+            g.DrawString(Text, Font, textBrush, rect, sf);
+        }
 
         if (_notificationDotColor.HasValue)
         {
@@ -372,6 +406,160 @@ public sealed class FluentPillButton : Control
             g.FillEllipse(ringBr, dx - 1.2f, dy - 1.2f, dotSz + 2.4f, dotSz + 2.4f);
             using var dotBr = new SolidBrush(_notificationDotColor.Value);
             g.FillEllipse(dotBr, dx, dy, dotSz, dotSz);
+        }
+    }
+
+    private static void DrawVectorGlyph(Graphics g, FluentGlyph glyph, RectangleF bounds, Color color)
+    {
+        float cx = bounds.Left + bounds.Width / 2f;
+        float cy = bounds.Top + bounds.Height / 2f;
+        float minDim = Math.Min(bounds.Width, bounds.Height);
+        float factor = glyph is FluentGlyph.Bolt or FluentGlyph.Timer ? 0.34f : 0.28f;
+        float s = minDim * factor;
+        float stroke = Math.Clamp(minDim * 0.055f, 1.35f, 1.65f);
+
+        using var pen = new Pen(color, stroke)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+        using var brush = new SolidBrush(color);
+
+        switch (glyph)
+        {
+            case FluentGlyph.ThemeAuto:
+            {
+                float r = s * 0.88f;
+                var circle = new RectangleF(cx - r, cy - r, r * 2f, r * 2f);
+                g.DrawEllipse(pen, circle);
+                using var half = new GraphicsPath();
+                half.AddPie(circle.X, circle.Y, circle.Width, circle.Height, 90, 180);
+                g.FillPath(brush, half);
+                break;
+            }
+            case FluentGlyph.ThemeDark:
+            {
+                // Exact anti-aliased crescent moon using two intersecting circles (zero Region stair-stepping)
+                float R = s * 0.92f;
+                float r = s * 0.72f;
+                float dx = s * 0.42f;
+                float dy = -s * 0.38f;
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                // Angle from outer center to cutout center
+                float baseAng = MathF.Atan2(dy, dx);
+                float alpha = MathF.Acos(Math.Clamp((d * d + R * R - r * r) / (2f * d * R), -1f, 1f));
+                float beta = MathF.Acos(Math.Clamp((d * d + r * r - R * R) / (2f * d * r), -1f, 1f));
+
+                float outerStartDeg = (baseAng + alpha) * (180f / MathF.PI);
+                float outerSweepDeg = 360f - 2f * alpha * (180f / MathF.PI);
+                float innerStartDeg = (baseAng + MathF.PI + beta) * (180f / MathF.PI);
+                float innerSweepDeg = -2f * beta * (180f / MathF.PI);
+
+                using var path = new GraphicsPath();
+                path.AddArc(cx - R, cy - R, R * 2f, R * 2f, outerStartDeg, outerSweepDeg);
+                path.AddArc(cx + dx - r, cy + dy - r, r * 2f, r * 2f, innerStartDeg, innerSweepDeg);
+                path.CloseFigure();
+                g.DrawPath(pen, path);
+                break;
+            }
+            case FluentGlyph.ThemeLight:
+            {
+                float r = s * 0.42f;
+                g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+                float r1 = s * 0.70f, r2 = s * 0.98f;
+                for (int i = 0; i < 8; i++)
+                {
+                    double ang = i * Math.PI / 4.0;
+                    float cos = (float)Math.Cos(ang), sin = (float)Math.Sin(ang);
+                    g.DrawLine(pen, cx + cos * r1, cy + sin * r1, cx + cos * r2, cy + sin * r2);
+                }
+                break;
+            }
+            case FluentGlyph.Refresh:
+            {
+                // Clean Windows 11 clockwise circular arrow ending at -45° (1:30 o'clock) with symmetric 90° arrowhead
+                float r = s * 0.84f;
+                g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, 25f, 290f); // Ends at 315° (-45°)
+                const float endRad = -45f * MathF.PI / 180f;
+                float ax = cx + MathF.Cos(endRad) * r;
+                float ay = cy + MathF.Sin(endRad) * r;
+                float wing = s * 0.46f;
+                g.DrawLines(pen, [
+                    new PointF(ax - wing, ay),
+                    new PointF(ax, ay),
+                    new PointF(ax, ay - wing)
+                ]);
+                break;
+            }
+            case FluentGlyph.Pin:
+            {
+                var st = g.Save();
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(42f);
+                using var body = new GraphicsPath();
+                body.AddLine(-s * 0.36f, -s * 0.72f, s * 0.36f, -s * 0.72f);
+                body.AddLine(s * 0.28f, -s * 0.66f, s * 0.46f, s * 0.08f);
+                body.AddLine(s * 0.56f, s * 0.08f, -s * 0.56f, s * 0.08f);
+                body.AddLine(-s * 0.46f, s * 0.08f, -s * 0.28f, -s * 0.66f);
+                body.CloseFigure();
+                g.DrawPath(pen, body);
+                g.DrawLine(pen, 0f, s * 0.12f, 0f, s * 0.86f);
+                g.Restore(st);
+                break;
+            }
+            case FluentGlyph.Settings:
+            {
+                // Crisp 8-tooth modern gear silhouette (closed path) + centered axle hole
+                const int teeth = 8;
+                float rValley = s * 0.66f;
+                float rTip = s * 0.95f;
+                float rHole = s * 0.32f;
+
+                var pts = new PointF[teeth * 4];
+                float step = (2f * MathF.PI) / teeth;
+                for (int i = 0; i < teeth; i++)
+                {
+                    float a0 = i * step;
+                    float a1 = a0 + step * 0.18f;
+                    float a2 = a0 + step * 0.42f;
+                    float a3 = a0 + step * 0.60f;
+                    pts[i * 4 + 0] = new PointF(cx + MathF.Cos(a0) * rValley, cy + MathF.Sin(a0) * rValley);
+                    pts[i * 4 + 1] = new PointF(cx + MathF.Cos(a1) * rTip, cy + MathF.Sin(a1) * rTip);
+                    pts[i * 4 + 2] = new PointF(cx + MathF.Cos(a2) * rTip, cy + MathF.Sin(a2) * rTip);
+                    pts[i * 4 + 3] = new PointF(cx + MathF.Cos(a3) * rValley, cy + MathF.Sin(a3) * rValley);
+                }
+
+                g.DrawPolygon(pen, pts);
+                g.DrawEllipse(pen, cx - rHole, cy - rHole, rHole * 2f, rHole * 2f);
+                break;
+            }
+            case FluentGlyph.Bolt:
+            {
+                float h = s * 1.06f;
+                float w = s * 0.68f;
+                PointF[] pts =
+                [
+                    new(cx + w * 0.14f, cy - h),
+                    new(cx - w * 0.82f, cy + h * 0.08f),
+                    new(cx - w * 0.04f, cy + h * 0.08f),
+                    new(cx - w * 0.22f, cy + h),
+                    new(cx + w * 0.82f, cy - h * 0.10f),
+                    new(cx + w * 0.04f, cy - h * 0.10f)
+                ];
+                g.FillPolygon(brush, pts);
+                break;
+            }
+            case FluentGlyph.Timer:
+            {
+                float r = s * 0.80f;
+                float oy = cy + s * 0.12f;
+                g.DrawEllipse(pen, cx - r, oy - r, r * 2f, r * 2f);
+                g.DrawLine(pen, cx - s * 0.28f, oy - r - s * 0.28f, cx + s * 0.28f, oy - r - s * 0.28f);
+                g.DrawLine(pen, cx, oy, cx, oy - r * 0.54f);
+                g.DrawLine(pen, cx, oy, cx + r * 0.42f, oy + r * 0.20f);
+                break;
+            }
         }
     }
 }

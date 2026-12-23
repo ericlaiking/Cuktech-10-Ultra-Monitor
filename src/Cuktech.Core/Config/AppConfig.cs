@@ -16,6 +16,12 @@ public enum TaskbarAnchorSide
     TaskbarLeft = 1   // Left-anchored on left edge of Taskbar (expands rightward)
 }
 
+public enum TaskbarCrowdedBehavior
+{
+    AutoEvacuateThenHide = 0, // Auto-compact -> move to free secondary monitor -> hide to tray
+    HideToTrayOnly = 1        // Auto-compact -> hide to tray (never switch monitors automatically)
+}
+
 public enum AppThemeMode
 {
     System = 0,
@@ -88,6 +94,15 @@ public sealed class AppConfig
 
     [JsonPropertyName("check_updates_on_startup")]
     public bool CheckUpdatesOnStartup { get; set; } = true;
+
+    [JsonPropertyName("crowded_behavior")]
+    public TaskbarCrowdedBehavior CrowdedBehavior { get; set; } = TaskbarCrowdedBehavior.AutoEvacuateThenHide;
+
+    [JsonPropertyName("confirm_high_load_power_off")]
+    public bool ConfirmHighLoadPowerOff { get; set; } = true;
+
+    [JsonPropertyName("show_crowded_notification")]
+    public bool ShowCrowdedNotification { get; set; } = true;
 
     [JsonIgnore]
     public bool HasCredentials => !string.IsNullOrWhiteSpace(Token) &&

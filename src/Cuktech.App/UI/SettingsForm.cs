@@ -27,11 +27,14 @@ public sealed class SettingsForm : Form
     private AppThemeMode _selectedTaskbarThemeMode;
     private TaskbarDisplayMode _selectedDisplayMode;
     private TaskbarAnchorSide _selectedAnchorSide;
+    private bool _suppressAutoSave = true;
 
     // Top nav pills
     private readonly FluentPillButton _tabConnBtn;
     private readonly FluentPillButton _tabUiBtn;
     private readonly FluentPillButton _tabProtoAboutBtn;
+    private readonly Label _autoSavedLabel;
+    private readonly System.Windows.Forms.Timer _autoSavedTimer;
     private readonly Panel _pageConn;
     private readonly Panel _pageUi;
     private readonly Panel _pageProtoAbout;
@@ -43,6 +46,7 @@ public sealed class SettingsForm : Form
     private readonly Label _lblToken;
     private readonly Label _lblShowPlain;
     private readonly Label _hintOffline;
+    private readonly FluentPillButton _applyCredBtn;
     private readonly TextBox _macBox;
     private readonly TextBox _bleAddrBox;
     private readonly TextBox _tokenBox;
@@ -79,21 +83,32 @@ public sealed class SettingsForm : Form
     private readonly Label _secTbLayoutTitle;
     private readonly Label _lblDisplayMode;
     private readonly Label _lblAnchor;
+    private readonly Label _lblTargetMonitor;
+    private readonly Label _lblCrowdedPolicy;
     private readonly Label _lblOffsetX;
     private readonly Label _lblPollSec;
     private readonly Label _hintDragPoll;
+    private readonly Label _hintMultiMonitor;
     private readonly Dictionary<TaskbarDisplayMode, FluentPillButton> _modeBtns = new();
     private readonly Dictionary<TaskbarAnchorSide, FluentPillButton> _anchorBtns = new();
+    private readonly ComboBox _monitorCombo;
+    private readonly List<string> _monitorDeviceKeys = [];
+    private readonly ComboBox _crowdedCombo;
+    private readonly FluentPillButton _winTbSettingsBtn;
     private readonly NumericUpDown _offsetNum;
     private readonly NumericUpDown _pollNum;
 
     private readonly Label _secGeneralTitle;
     private readonly Label _lblShowOverlay;
     private readonly Label _lblHideFullscreen;
+    private readonly Label _lblConfirmPowerOff;
+    private readonly Label _lblCrowdedNotify;
     private readonly Label _lblAutoStart;
     private readonly Label _lblAutoUpdateCheck;
     private readonly FluentToggleSwitch _showOverlayToggle;
     private readonly FluentToggleSwitch _hideFullscreenToggle;
+    private readonly FluentToggleSwitch _confirmPowerOffToggle;
+    private readonly FluentToggleSwitch _crowdedNotifyToggle;
     private readonly FluentToggleSwitch _autoStartToggle;
     private readonly FluentToggleSwitch _autoUpdateCheckToggle;
 
@@ -136,8 +151,7 @@ public sealed class SettingsForm : Form
 
     // Footer
     private readonly Label _footerVersionLabel;
-    private readonly FluentPillButton _saveBtn;
-    private readonly FluentPillButton _cancelBtn;
+    private readonly FluentPillButton _closeBtn;
 
     private readonly List<Label> _primaryLabels = [];
     private readonly List<Label> _mutedLabels = [];
@@ -173,7 +187,7 @@ public sealed class SettingsForm : Form
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9f);
-        ClientSize = new Size(700, 748);
+        ClientSize = new Size(712, 768);
         Padding = new Padding(16, 14, 16, 14);
         DoubleBuffered = true;
 
@@ -190,16 +204,28 @@ public sealed class SettingsForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // ══════════ Top Navigation Pills ══════════
-        var navFlow = new FlowLayoutPanel
+        // ══════════ Top Navigation Bar (Pills Left + Auto-Saved Pill Right) ══════════
+        var navBar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        navBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        navBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var navFlow = new FlowLayoutPanel
+        {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 0, 0, 10)
+            Margin = Padding.Empty
         };
 
         _tabConnBtn = new FluentPillButton
@@ -230,6 +256,20 @@ public sealed class SettingsForm : Form
         _tabUiBtn.Click += (_, _) => SwitchPage(1);
         _tabProtoAboutBtn.Click += (_, _) => SwitchPage(2);
         navFlow.Controls.AddRange([_tabConnBtn, _tabUiBtn, _tabProtoAboutBtn]);
+
+        _autoSavedLabel = new Label
+        {
+            AutoSize = true,
+            Font = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold),
+            Anchor = AnchorStyles.Right,
+            Visible = false,
+            Margin = new Padding(8, 8, 2, 0)
+        };
+        _autoSavedTimer = new System.Windows.Forms.Timer { Interval = 2200 };
+        _autoSavedTimer.Tick += (_, _) => { _autoSavedTimer.Stop(); _autoSavedLabel.Visible = false; };
+
+        navBar.Controls.Add(navFlow, 0, 0);
+        navBar.Controls.Add(_autoSavedLabel, 1, 0);
 
         // ══════════ Page Container ══════════
         var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
@@ -302,10 +342,36 @@ public sealed class SettingsForm : Form
         showTokRow.Controls.Add(_lblShowPlain);
         manualGrid.Controls.Add(showTokRow, 3, 2);
 
+        var credFooter = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 4, 0, 0)
+        };
+        credFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        credFooter.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
         _hintOffline = CreateMutedLabel();
-        _hintOffline.Margin = new Padding(0, 5, 0, 0);
-        manualGrid.SetColumnSpan(_hintOffline, 4);
-        manualGrid.Controls.Add(_hintOffline, 0, 3);
+        _hintOffline.Anchor = AnchorStyles.Left;
+        _hintOffline.Margin = new Padding(0, 6, 8, 0);
+
+        _applyCredBtn = new FluentPillButton
+        {
+            Size = new Size(154, 29),
+            CornerRadius = 7,
+            Selected = true,
+            Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+            Margin = Padding.Empty
+        };
+        _applyCredBtn.Click += OnApplyCredentialsClicked;
+
+        credFooter.Controls.Add(_hintOffline, 0, 0);
+        credFooter.Controls.Add(_applyCredBtn, 1, 0);
+        manualGrid.SetColumnSpan(credFooter, 4);
+        manualGrid.Controls.Add(credFooter, 0, 3);
         manualCard.Controls.Add(manualGrid);
 
         // Card 2: Xiaomi QR Login
@@ -564,6 +630,7 @@ public sealed class SettingsForm : Form
                 _selectedLang = langVal;
                 foreach (var kv in _langBtns) kv.Value.Selected = kv.Key == langVal;
                 ApplyLanguage();
+                AutoSavePreferences();
             };
             _langBtns[langVal] = btn;
             langFlow.Controls.Add(btn);
@@ -589,6 +656,7 @@ public sealed class SettingsForm : Form
                 _selectedThemeMode = mode;
                 foreach (var kv in _appThemeBtns) kv.Value.Selected = kv.Key == mode;
                 PreviewThemeLive();
+                AutoSavePreferences();
             };
             _appThemeBtns[mode] = btn;
             appThemeFlow.Controls.Add(btn);
@@ -613,6 +681,7 @@ public sealed class SettingsForm : Form
             {
                 _selectedTaskbarThemeMode = mode;
                 foreach (var kv in _tbThemeBtns) kv.Value.Selected = kv.Key == mode;
+                AutoSavePreferences();
             };
             _tbThemeBtns[mode] = btn;
             tbThemeFlow.Controls.Add(btn);
@@ -621,14 +690,14 @@ public sealed class SettingsForm : Form
         lookGrid.Controls.Add(tbThemeFlow, 1, 3);
         lookCard.Controls.Add(lookGrid);
 
-        // Card 2: Taskbar Layout (clean pill selectors + compact numeric row)
+        // Card 2: Taskbar Layout & Zero-Overlap Multi-Monitor Controls
         var tbCard = CreateCard(10);
         var tbGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 2,
-            RowCount = 5,
+            RowCount = 8,
             BackColor = Color.Transparent
         };
         tbGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
@@ -644,7 +713,7 @@ public sealed class SettingsForm : Form
         {
             var btn = new FluentPillButton
             {
-                Size = new Size(106, 29),
+                Size = new Size(106, 28),
                 CornerRadius = 7,
                 Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
                 Selected = _selectedDisplayMode == m,
@@ -654,6 +723,7 @@ public sealed class SettingsForm : Form
             {
                 _selectedDisplayMode = m;
                 foreach (var kv in _modeBtns) kv.Value.Selected = kv.Key == m;
+                AutoSavePreferences();
             };
             _modeBtns[m] = btn;
             modeFlow.Controls.Add(btn);
@@ -667,7 +737,7 @@ public sealed class SettingsForm : Form
         {
             var btn = new FluentPillButton
             {
-                Size = new Size(124, 29),
+                Size = new Size(124, 28),
                 CornerRadius = 7,
                 Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
                 Selected = _selectedAnchorSide == a,
@@ -677,12 +747,54 @@ public sealed class SettingsForm : Form
             {
                 _selectedAnchorSide = a;
                 foreach (var kv in _anchorBtns) kv.Value.Selected = kv.Key == a;
+                AutoSavePreferences();
             };
             _anchorBtns[a] = btn;
             anchorFlow.Controls.Add(btn);
         }
         tbGrid.Controls.Add(_lblAnchor, 0, 2);
         tbGrid.Controls.Add(anchorFlow, 1, 2);
+
+        // Target Monitor selector
+        _lblTargetMonitor = CreateFieldLabel();
+        _monitorCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 220,
+            Margin = new Padding(0, 2, 8, 6)
+        };
+        _monitorCombo.SelectedIndexChanged += (_, _) => AutoSavePreferences();
+        tbGrid.Controls.Add(_lblTargetMonitor, 0, 3);
+        tbGrid.Controls.Add(_monitorCombo, 1, 3);
+
+        // Crowded Taskbar Behavior + Windows Taskbar Settings shortcut
+        _lblCrowdedPolicy = CreateFieldLabel();
+        var crowdedRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 2, 0, 5)
+        };
+        _crowdedCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 248,
+            Margin = new Padding(0, 1, 8, 0)
+        };
+        _crowdedCombo.SelectedIndexChanged += (_, _) => AutoSavePreferences();
+        _winTbSettingsBtn = new FluentPillButton
+        {
+            Size = new Size(140, 26),
+            CornerRadius = 7,
+            Font = new Font("Segoe UI", 8.2f),
+            Margin = Padding.Empty
+        };
+        _winTbSettingsBtn.Click += (_, _) => TaskbarHelper.OpenWindowsTaskbarSettings();
+        crowdedRow.Controls.AddRange([_crowdedCombo, _winTbSettingsBtn]);
+        tbGrid.Controls.Add(_lblCrowdedPolicy, 0, 4);
+        tbGrid.Controls.Add(crowdedRow, 1, 4);
 
         _lblOffsetX = CreateFieldLabel();
         var numRow = new FlowLayoutPanel
@@ -691,7 +803,7 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 3, 0, 4)
+            Margin = new Padding(0, 2, 0, 4)
         };
         _offsetNum = new NumericUpDown
         {
@@ -701,6 +813,7 @@ public sealed class SettingsForm : Form
             Value = Math.Clamp(config.OffsetX, 0, 3840),
             Margin = new Padding(0, 0, 24, 0)
         };
+        _offsetNum.ValueChanged += (_, _) => AutoSavePreferences();
         _lblPollSec = new Label
         {
             AutoSize = true,
@@ -715,24 +828,32 @@ public sealed class SettingsForm : Form
             Maximum = 60,
             Value = Math.Clamp(config.PollIntervalSeconds, 0, 60)
         };
+        _pollNum.ValueChanged += (_, _) => AutoSavePreferences();
         numRow.Controls.AddRange([_offsetNum, _lblPollSec, _pollNum]);
-        tbGrid.Controls.Add(_lblOffsetX, 0, 3);
-        tbGrid.Controls.Add(numRow, 1, 3);
+        tbGrid.Controls.Add(_lblOffsetX, 0, 5);
+        tbGrid.Controls.Add(numRow, 1, 5);
 
         _hintDragPoll = CreateMutedLabel();
-        _hintDragPoll.Margin = new Padding(0, 3, 0, 0);
+        _hintDragPoll.Margin = new Padding(0, 2, 0, 0);
         tbGrid.SetColumnSpan(_hintDragPoll, 2);
-        tbGrid.Controls.Add(_hintDragPoll, 0, 4);
+        tbGrid.Controls.Add(_hintDragPoll, 0, 6);
+
+        _hintMultiMonitor = CreateMutedLabel();
+        _hintMultiMonitor.MaximumSize = new Size(630, 0);
+        _hintMultiMonitor.Margin = new Padding(0, 4, 0, 0);
+        _hintMultiMonitor.Visible = Screen.AllScreens.Length > 1 && TaskbarHelper.GetWindowsTaskbarSettings().MultiMonitorAppMode == 0;
+        tbGrid.SetColumnSpan(_hintMultiMonitor, 2);
+        tbGrid.Controls.Add(_hintMultiMonitor, 0, 7);
         tbCard.Controls.Add(tbGrid);
 
-        // Card 3: General Switches (no Mock mode)
+        // Card 3: General Switches (auto-saved immediately)
         var generalCard = CreateCard(0);
         var genGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 2,
-            RowCount = 5,
+            RowCount = 7,
             BackColor = Color.Transparent
         };
         genGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -744,8 +865,17 @@ public sealed class SettingsForm : Form
 
         (_lblShowOverlay, _showOverlayToggle) = AddToggleRow(genGrid, 1, config.ShowTaskbarOverlay);
         (_lblHideFullscreen, _hideFullscreenToggle) = AddToggleRow(genGrid, 2, config.HideInFullscreen);
-        (_lblAutoStart, _autoStartToggle) = AddToggleRow(genGrid, 3, TaskbarHelper.IsAutoStartEnabled());
-        (_lblAutoUpdateCheck, _autoUpdateCheckToggle) = AddToggleRow(genGrid, 4, config.CheckUpdatesOnStartup);
+        (_lblConfirmPowerOff, _confirmPowerOffToggle) = AddToggleRow(genGrid, 3, config.ConfirmHighLoadPowerOff);
+        (_lblCrowdedNotify, _crowdedNotifyToggle) = AddToggleRow(genGrid, 4, config.ShowCrowdedNotification);
+        (_lblAutoStart, _autoStartToggle) = AddToggleRow(genGrid, 5, TaskbarHelper.IsAutoStartEnabled());
+        (_lblAutoUpdateCheck, _autoUpdateCheckToggle) = AddToggleRow(genGrid, 6, config.CheckUpdatesOnStartup);
+
+        _showOverlayToggle.ToggledByUser += (_, _) => AutoSavePreferences();
+        _hideFullscreenToggle.ToggledByUser += (_, _) => AutoSavePreferences();
+        _confirmPowerOffToggle.ToggledByUser += (_, _) => AutoSavePreferences();
+        _crowdedNotifyToggle.ToggledByUser += (_, _) => AutoSavePreferences();
+        _autoStartToggle.ToggledByUser += (_, _) => AutoSavePreferences();
+        _autoUpdateCheckToggle.ToggledByUser += (_, _) => AutoSavePreferences();
         generalCard.Controls.Add(genGrid);
 
         uiStack.Controls.Add(lookCard, 0, 0);
@@ -1075,7 +1205,7 @@ public sealed class SettingsForm : Form
         pageHost.Controls.Add(_pageUi);
         pageHost.Controls.Add(_pageProtoAbout);
 
-        // ══════════ Bottom Footer: Version Info (Left) + Save / Cancel (Right) ══════════
+        // ══════════ Bottom Footer: Version Info (Left) + Close Button (Right) ══════════
         var bottomBar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -1100,43 +1230,28 @@ public sealed class SettingsForm : Form
         };
         _mutedLabels.Add(_footerVersionLabel);
 
-        var bottomFlow = new FlowLayoutPanel
+        _closeBtn = new FluentPillButton
         {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            BackColor = Color.Transparent,
-            Margin = Padding.Empty
-        };
-
-        _cancelBtn = new FluentPillButton
-        {
-            Size = new Size(92, 34),
+            Size = new Size(96, 33),
             CornerRadius = 8,
-            Font = new Font("Segoe UI", 9f),
-            Margin = new Padding(8, 0, 0, 0)
-        };
-        _cancelBtn.Click += (_, _) => Close();
-
-        _saveBtn = new FluentPillButton
-        {
-            Size = new Size(118, 34),
-            CornerRadius = 8,
-            Selected = true,
             Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
             Margin = Padding.Empty
         };
-        _saveBtn.Click += OnSaveClicked;
+        _closeBtn.Click += (_, _) => Close();
 
-        bottomFlow.Controls.AddRange([_cancelBtn, _saveBtn]);
         bottomBar.Controls.Add(_footerVersionLabel, 0, 0);
-        bottomBar.Controls.Add(bottomFlow, 1, 0);
+        bottomBar.Controls.Add(_closeBtn, 1, 0);
 
-        root.Controls.Add(navFlow, 0, 0);
+        root.Controls.Add(navBar, 0, 0);
         root.Controls.Add(pageHost, 0, 1);
         root.Controls.Add(bottomBar, 0, 2);
         Controls.Add(root);
+
+        ConfigureFluentListView(_cloudList);
+        ConfigureFluentListView(_bleList);
+        ConfigureFluentComboBox(_serverCombo);
+        ConfigureFluentComboBox(_monitorCombo);
+        ConfigureFluentComboBox(_crowdedCombo);
 
         if (_manager is not null)
             _manager.StateUpdated += OnChargerStateUpdated;
@@ -1146,6 +1261,180 @@ public sealed class SettingsForm : Form
         SyncChargerStateToProtocolsAndAbout();
         SyncUpdateInfoToUi();
         SwitchPage(Math.Clamp(initialTab, 0, 2));
+        _suppressAutoSave = false;
+    }
+
+    private void ConfigureFluentComboBox(ComboBox cb)
+    {
+        cb.FlatStyle = FlatStyle.Flat;
+        cb.DrawMode = DrawMode.OwnerDrawFixed;
+        cb.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= cb.Items.Count) return;
+            bool selected = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+            Color bgClr = selected ? _theme.AccentButtonBg : _theme.InputBg;
+            Color fgClr = selected ? Color.White : _theme.TextPrimary;
+            using (var br = new SolidBrush(bgClr))
+                e.Graphics.FillRectangle(br, e.Bounds);
+            string txt = cb.Items[e.Index]?.ToString() ?? "";
+            var textRect = new Rectangle(e.Bounds.Left + 5, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 8), e.Bounds.Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                txt,
+                cb.Font,
+                textRect,
+                fgClr,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+    }
+
+    private void ConfigureFluentListView(ListView lv)
+    {
+        lv.OwnerDraw = true;
+        lv.Resize += (_, _) => StretchLastColumnToFill(lv);
+        lv.HandleCreated += (_, _) => StretchLastColumnToFill(lv);
+        lv.DrawColumnHeader += (_, e) =>
+        {
+            using (var bg = new SolidBrush(_theme.SurfaceAltBg))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+            using (var border = new Pen(_theme.BorderSubtle, 1f))
+            {
+                e.Graphics.DrawLine(border, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+                e.Graphics.DrawLine(border, e.Bounds.Right - 1, e.Bounds.Top + 3, e.Bounds.Right - 1, e.Bounds.Bottom - 4);
+            }
+            var textRect = new Rectangle(e.Bounds.Left + 6, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 10), e.Bounds.Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                e.Header?.Text ?? "",
+                lv.Font,
+                textRect,
+                _theme.TextSecondary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+        lv.DrawItem += (_, e) =>
+        {
+            if (e.Item is null) return;
+            Color bgClr = e.Item.Selected ? _theme.AccentButtonBg : _theme.InputBg;
+            using var bg = new SolidBrush(bgClr);
+            e.Graphics.FillRectangle(bg, e.Bounds);
+        };
+        lv.DrawSubItem += (_, e) =>
+        {
+            if (e.Item is null || e.SubItem is null) return;
+            bool selected = e.Item.Selected;
+            Color bgClr = selected ? _theme.AccentButtonBg : _theme.InputBg;
+            Color fgClr = selected ? Color.White : _theme.TextPrimary;
+            using (var bg = new SolidBrush(bgClr))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+            var textRect = new Rectangle(e.Bounds.Left + 6, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 10), e.Bounds.Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                e.SubItem.Text,
+                lv.Font,
+                textRect,
+                fgClr,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+    }
+
+    private static void StretchLastColumnToFill(ListView lv)
+    {
+        if (lv.Columns.Count == 0 || lv.ClientSize.Width <= 40) return;
+        int used = 0;
+        for (int i = 0; i < lv.Columns.Count - 1; i++)
+            used += lv.Columns[i].Width;
+        int rem = lv.ClientSize.Width - used;
+        if (rem > 40)
+            lv.Columns[^1].Width = rem;
+    }
+
+    private void RebuildMonitorAndCrowdedCombos()
+    {
+        bool prevSuppress = _suppressAutoSave;
+        _suppressAutoSave = true;
+        try
+        {
+            var l = _selectedLang;
+            _monitorCombo.Items.Clear();
+            _monitorDeviceKeys.Clear();
+
+            var taskbars = TaskbarHelper.GetAllTaskbars();
+            if (taskbars.Count == 0)
+            {
+                _monitorCombo.Items.Add(AppStrings.MonitorPrimaryLabel(l, 1));
+                _monitorDeviceKeys.Add("");
+            }
+            else
+            {
+                for (int i = 0; i < taskbars.Count; i++)
+                {
+                    var tb = taskbars[i];
+                    _monitorCombo.Items.Add(tb.IsPrimary
+                        ? AppStrings.MonitorPrimaryLabel(l, i + 1)
+                        : AppStrings.MonitorSecondaryLabel(l, i + 1));
+                    _monitorDeviceKeys.Add(tb.IsPrimary ? "" : tb.DeviceName);
+                }
+            }
+
+            int selMon = 0;
+            for (int i = 0; i < _monitorDeviceKeys.Count; i++)
+            {
+                if (string.Equals(_monitorDeviceKeys[i], _config.TargetMonitor, StringComparison.OrdinalIgnoreCase))
+                {
+                    selMon = i;
+                    break;
+                }
+            }
+            if (_monitorCombo.Items.Count > 0)
+                _monitorCombo.SelectedIndex = selMon;
+
+            _crowdedCombo.Items.Clear();
+            _crowdedCombo.Items.Add(AppStrings.CrowdedEvacuateThenHide(l));
+            _crowdedCombo.Items.Add(AppStrings.CrowdedHideOnly(l));
+            _crowdedCombo.SelectedIndex = _config.CrowdedBehavior == TaskbarCrowdedBehavior.HideToTrayOnly ? 1 : 0;
+        }
+        finally
+        {
+            _suppressAutoSave = prevSuppress;
+        }
+    }
+
+    private void AutoSavePreferences()
+    {
+        if (_suppressAutoSave) return;
+
+        _config.CloudServer = GetSelectedServerCode();
+        _config.Language = _selectedLang;
+        _config.ThemeMode = _selectedThemeMode;
+        _config.TaskbarThemeMode = _selectedTaskbarThemeMode;
+        _config.DisplayMode = _selectedDisplayMode;
+        _config.AnchorSide = _selectedAnchorSide;
+        if (_monitorCombo.SelectedIndex >= 0 && _monitorCombo.SelectedIndex < _monitorDeviceKeys.Count)
+            _config.TargetMonitor = _monitorDeviceKeys[_monitorCombo.SelectedIndex];
+        _config.CrowdedBehavior = _crowdedCombo.SelectedIndex == 1
+            ? TaskbarCrowdedBehavior.HideToTrayOnly
+            : TaskbarCrowdedBehavior.AutoEvacuateThenHide;
+        _config.OffsetX = (int)_offsetNum.Value;
+        _config.PollIntervalSeconds = (int)_pollNum.Value;
+        _config.ShowTaskbarOverlay = _showOverlayToggle.Checked;
+        _config.HideInFullscreen = _hideFullscreenToggle.Checked;
+        _config.ConfirmHighLoadPowerOff = _confirmPowerOffToggle.Checked;
+        _config.ShowCrowdedNotification = _crowdedNotifyToggle.Checked;
+        _config.CheckUpdatesOnStartup = _autoUpdateCheckToggle.Checked;
+
+        try { TaskbarHelper.SetAutoStart(_autoStartToggle.Checked); } catch { }
+
+        _onSave(_config);
+        FlashAutoSavedBadge();
+    }
+
+    private void FlashAutoSavedBadge()
+    {
+        _autoSavedLabel.Text = AppStrings.AutoSavedBadge(_selectedLang);
+        _autoSavedLabel.ForeColor = _theme.Success;
+        _autoSavedLabel.Visible = true;
+        _autoSavedTimer.Stop();
+        _autoSavedTimer.Start();
     }
 
     public void SelectTab(int index) => SwitchPage(index);
@@ -1228,19 +1517,20 @@ public sealed class SettingsForm : Form
     {
         var lbl = new Label
         {
-            Font = new Font("Segoe UI", 8.8f),
+            Font = new Font("Segoe UI", 8.7f),
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
-            Height = 30
+            UseMnemonic = false,
+            Height = 26
         };
         _primaryLabels.Add(lbl);
 
         var sw = new FluentToggleSwitch
         {
-            Size = new Size(38, 20),
+            Size = new Size(38, 19),
             Checked = initial,
             Anchor = AnchorStyles.Right,
-            Margin = new Padding(8, 5, 0, 5)
+            Margin = new Padding(8, 3, 0, 3)
         };
 
         grid.Controls.Add(lbl, 0, row);
@@ -1505,6 +1795,7 @@ public sealed class SettingsForm : Form
         _tokenBox.PlaceholderText = AppStrings.PhToken(l);
         _lblShowPlain.Text = AppStrings.LblShowPlain(l);
         _hintOffline.Text = AppStrings.HintOffline(l);
+        _applyCredBtn.Text = AppStrings.BtnApplyCredentials(l);
 
         _secQrTitle.Text = AppStrings.SecQrAuth(l);
         _allDevicesCheck.Text = AppStrings.ChkAllDevices(l);
@@ -1543,13 +1834,21 @@ public sealed class SettingsForm : Form
         _anchorBtns[TaskbarAnchorSide.TrayLeft].Text = AppStrings.AnchorTrayLeft(l);
         _anchorBtns[TaskbarAnchorSide.TaskbarLeft].Text = AppStrings.AnchorTaskbarLeft(l);
 
+        _lblTargetMonitor.Text = AppStrings.LblTargetMonitor(l);
+        _lblCrowdedPolicy.Text = AppStrings.LblCrowdedPolicy(l);
+        _winTbSettingsBtn.Text = AppStrings.BtnWinTaskbarSettings(l);
+        RebuildMonitorAndCrowdedCombos();
+
         _lblOffsetX.Text = AppStrings.LblOffsetX(l);
         _lblPollSec.Text = AppStrings.LblPollSec(l);
         _hintDragPoll.Text = AppStrings.HintDragAndPoll(l);
+        _hintMultiMonitor.Text = AppStrings.MultiMonitorTipAllApps(l);
 
         _secGeneralTitle.Text = AppStrings.SecGeneral(l);
         _lblShowOverlay.Text = AppStrings.ToggleShowOverlay(l);
         _lblHideFullscreen.Text = AppStrings.ToggleHideFullscreen(l);
+        _lblConfirmPowerOff.Text = AppStrings.ToggleConfirmPowerOff(l);
+        _lblCrowdedNotify.Text = AppStrings.ToggleCrowdedNotify(l);
         _lblAutoStart.Text = AppStrings.ToggleAutoStart(l);
         _lblAutoUpdateCheck.Text = AppStrings.ToggleAutoUpdateCheck(l);
 
@@ -1572,8 +1871,8 @@ public sealed class SettingsForm : Form
         SyncChargerStateToProtocolsAndAbout();
         SyncUpdateInfoToUi();
 
-        _saveBtn.Text = AppStrings.BtnSave(l);
-        _cancelBtn.Text = AppStrings.BtnCancel(l);
+        _autoSavedLabel.Text = AppStrings.AutoSavedBadge(l);
+        _closeBtn.Text = AppStrings.BtnClose(l);
     }
 
     private void PreviewThemeLive()
@@ -1615,17 +1914,18 @@ public sealed class SettingsForm : Form
         StylePill(_tabConnBtn);
         StylePill(_tabUiBtn);
         StylePill(_tabProtoAboutBtn);
+        StylePill(_applyCredBtn);
         StylePill(_qrStartBtn);
         StylePill(_copyUrlBtn);
         StylePill(_applyCloudBtn, t.SuccessButtonBg);
         StylePill(_bleScanBtn);
+        StylePill(_winTbSettingsBtn);
         StylePill(_resetChargerBtn);
         StylePill(_checkUpdateBtn);
         StylePill(_installUpdateBtn, t.SuccessButtonBg);
         StylePill(_openGitHubBtn);
         StylePill(_openConfigBtn);
-        StylePill(_saveBtn);
-        StylePill(_cancelBtn);
+        StylePill(_closeBtn);
 
         foreach (var b in new[] { _btnC1Pd, _btnC1Pps, _btnC1Ufcs, _btnC2Pd, _btnC2Pps, _btnC2Ufcs, _btnC3Ufcs, _btnC3Scp, _btnAUfcs, _btnAScp })
             StylePill(b);
@@ -1636,7 +1936,7 @@ public sealed class SettingsForm : Form
         foreach (var b in _modeBtns.Values) StylePill(b);
         foreach (var b in _anchorBtns.Values) StylePill(b);
 
-        foreach (var sw in new[] { _showTokenToggle, _showOverlayToggle, _hideFullscreenToggle, _autoStartToggle, _autoUpdateCheckToggle })
+        foreach (var sw in new[] { _showTokenToggle, _showOverlayToggle, _hideFullscreenToggle, _confirmPowerOffToggle, _crowdedNotifyToggle, _autoStartToggle, _autoUpdateCheckToggle })
         {
             sw.OnColor = t.Accent;
             sw.OffColor = t.ToggleOffTrack;
@@ -1649,6 +1949,7 @@ public sealed class SettingsForm : Form
         _updateProgressBar.FillColor = t.Accent;
         _releaseNotesBox.BackColor = t.InputBg;
         _releaseNotesBox.ForeColor = t.TextSecondary;
+        _autoSavedLabel.ForeColor = t.Success;
         SyncChargerStateToProtocolsAndAbout();
         SyncUpdateInfoToUi();
 
@@ -1658,8 +1959,11 @@ public sealed class SettingsForm : Form
             tb.ForeColor = t.TextPrimary;
         }
 
-        _serverCombo.BackColor = t.InputBg;
-        _serverCombo.ForeColor = t.TextPrimary;
+        foreach (var cb in new[] { _serverCombo, _monitorCombo, _crowdedCombo })
+        {
+            cb.BackColor = t.InputBg;
+            cb.ForeColor = t.TextPrimary;
+        }
 
         foreach (var num in new[] { _offsetNum, _pollNum })
         {
@@ -1671,17 +1975,31 @@ public sealed class SettingsForm : Form
         {
             lv.BackColor = t.InputBg;
             lv.ForeColor = t.TextPrimary;
+            lv.Invalidate(true);
         }
+
+        ApplyNativeDarkThemeToChildren(!t.IsLight);
 
         _allDevicesCheck.ForeColor = t.TextPrimary;
         _qrPicture.BackColor = t.InputBg;
         Invalidate(true);
     }
 
+    private void ApplyNativeDarkThemeToChildren(bool darkMode)
+    {
+        if (!IsHandleCreated) return;
+        foreach (Control c in new Control[] { _pageConn, _pageUi, _pageProtoAbout, _cloudList, _bleList, _releaseNotesBox, _serverCombo, _monitorCombo, _crowdedCombo })
+        {
+            if (c.IsHandleCreated)
+                TaskbarHelper.ApplyDarkExplorerTheme(c.Handle, darkMode);
+        }
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         TaskbarHelper.ApplyWin11RoundedCorners(Handle, darkMode: !_theme.IsLight);
+        ApplyNativeDarkThemeToChildren(!_theme.IsLight);
     }
 
     private string GetSelectedServerCode() => _serverCombo.SelectedIndex switch
@@ -1834,7 +2152,7 @@ public sealed class SettingsForm : Form
         }
     }
 
-    private void OnSaveClicked(object? sender, EventArgs e)
+    private void OnApplyCredentialsClicked(object? sender, EventArgs e)
     {
         string mac = string.IsNullOrWhiteSpace(_macBox.Text) ? "" : ChargerCodecs.NormalizeMac(_macBox.Text);
         string bleAddr = string.IsNullOrWhiteSpace(_bleAddrBox.Text) ? "" : ChargerCodecs.NormalizeMac(_bleAddrBox.Text);
@@ -1857,27 +2175,17 @@ public sealed class SettingsForm : Form
         _config.BleAddress = bleAddr;
         _config.Token = token;
         _config.CloudServer = GetSelectedServerCode();
-        _config.Language = _selectedLang;
-        _config.ThemeMode = _selectedThemeMode;
-        _config.TaskbarThemeMode = _selectedTaskbarThemeMode;
-        _config.DisplayMode = _selectedDisplayMode;
-        _config.AnchorSide = _selectedAnchorSide;
-        _config.OffsetX = (int)_offsetNum.Value;
-        _config.PollIntervalSeconds = (int)_pollNum.Value;
-        _config.ShowTaskbarOverlay = _showOverlayToggle.Checked;
-        _config.HideInFullscreen = _hideFullscreenToggle.Checked;
-        _config.CheckUpdatesOnStartup = _autoUpdateCheckToggle.Checked;
-
-        try { TaskbarHelper.SetAutoStart(_autoStartToggle.Checked); } catch { }
 
         _onSave(_config);
-        Close();
+        FlashAutoSavedBadge();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (_manager is not null)
             _manager.StateUpdated -= OnChargerStateUpdated;
+        _autoSavedTimer.Stop();
+        _autoSavedTimer.Dispose();
         _qrCts?.Cancel();
         _qrCts?.Dispose();
         _scanCts?.Cancel();

@@ -34,6 +34,7 @@ public static class AppStrings
     // Taskbar Overlay
     public static string ClickToSetup(UiLanguage l) => T(l, "點擊設定", "Setup");
     public static string ClickToReconnect(UiLanguage l) => T(l, "點擊重連", "Reconnect");
+    public static string OverlayHoverHint(UiLanguage l) => T(l, "點擊展開面板 · Alt+拖曳移動（自動避開工作列圖示）", "Click for dashboard · Alt+Drag to move (zero-overlap)");
 
     // Tray Menu
     public static string TrayTooltipTitle(UiLanguage l) => T(l, "CUKTECH 10 Ultra 監控", "CUKTECH 10 Ultra Monitor");
@@ -46,6 +47,10 @@ public static class AppStrings
     public static string MenuTheme(UiLanguage l) => T(l, "外觀主題", "Theme");
     public static string MenuLanguage(UiLanguage l) => T(l, "介面語言 (Language)", "Language (介面語言)");
     public static string MenuShowOverlay(UiLanguage l) => T(l, "顯示工作列看板", "Show Taskbar Widget");
+    public static string MenuMonitor(UiLanguage l) => T(l, "顯示螢幕", "Target Monitor");
+    public static string MonitorPrimaryLabel(UiLanguage l, int idx) => T(l, $"螢幕 {idx}（主螢幕）", $"Display {idx} (Primary)");
+    public static string MonitorSecondaryLabel(UiLanguage l, int idx) => T(l, $"螢幕 {idx}", $"Display {idx}");
+    public static string MenuCheckUpdates(UiLanguage l) => T(l, "檢查新版本…", "Check for Updates…");
     public static string MenuReconnect(UiLanguage l) => T(l, "立即重新連線", "Reconnect Now");
     public static string MenuUpdateAvailable(UiLanguage l, string tag) => T(l, $"發現新版本 {tag}…", $"Update Available ({tag})…");
     public static string MenuExit(UiLanguage l) => T(l, "結束", "Exit");
@@ -76,6 +81,12 @@ public static class AppStrings
     public static string PortIdle(UiLanguage l) => T(l, "待機", "Idle");
     public static string PortOff(UiLanguage l) => T(l, "已斷電", "OFF");
     public static string PortActive(UiLanguage l) => T(l, "輸出中", "Active");
+    public static string ConfirmPowerOffPrompt(UiLanguage l, string port, double watts) => T(l, $"確定關閉 {port}（{watts:0.0}W）？", $"Cut power to {port} ({watts:0.0}W)?");
+    public static string BtnConfirmCut(UiLanguage l) => T(l, "斷電", "Cut");
+    public static string BtnKeepOn(UiLanguage l) => T(l, "取消", "Cancel");
+    public static string SharedC3AHint(UiLanguage l) => T(l, "C3+A 共享 5V", "C3+A 5V Shared");
+    public static string LoadBudgetSummary(UiLanguage l, double watts, int maxW)
+        => T(l, $"{Math.Min(100, (int)Math.Round(watts / maxW * 100))}% / {maxW}W", $"{Math.Min(100, (int)Math.Round(watts / maxW * 100))}% of {maxW}W");
     public static string SceneModeTitle(UiLanguage l) => T(l, "功率分配模式", "Power Allocation Mode");
     public static string ScreenTimeoutLbl(UiLanguage l) => T(l, "螢幕熄屏", "Screen Off");
     public static string UsbATrickleLbl(UiLanguage l) => T(l, "USB-A 小電流", "USB-A Trickle");
@@ -162,13 +173,32 @@ public static class AppStrings
     public static string AnchorTaskbarLeft(UiLanguage l) => T(l, "工作列左側", "Left of Taskbar");
     public static string LblOffsetX(UiLanguage l) => T(l, "水平偏移 (px)", "Offset X (px)");
     public static string LblPollSec(UiLanguage l) => T(l, "輪詢週期 (秒)", "Poll Interval (s)");
-    public static string HintDragAndPoll(UiLanguage l) => T(l, "按住 Alt + 拖曳看板可調整位置或移至副螢幕工作列；輪詢設 0 為純推送。", "Alt + Drag widget to move or drag onto another monitor's taskbar; Poll = 0 for push-only.");
+    public static string HintDragAndPoll(UiLanguage l) => T(l, "按住 Alt + 拖曳看板可調整位置或移至副螢幕；系統會自動避開開始與程式圖示。", "Alt + Drag widget to reposition or move monitors; automatically avoids Start & app icons.");
+    public static string LblTargetMonitor(UiLanguage l) => T(l, "顯示螢幕", "Display");
+    public static string LblCrowdedPolicy(UiLanguage l) => T(l, "工作列滿時", "When Crowded");
+    public static string CrowdedEvacuateThenHide(UiLanguage l) => T(l, "移至空閒副螢幕，仍滿則隱藏", "Move to free monitor, else hide");
+    public static string CrowdedHideOnly(UiLanguage l) => T(l, "自動精簡，仍滿則隱藏至系統匣", "Compact, else hide to tray");
+    public static string BtnWinTaskbarSettings(UiLanguage l) => T(l, "Windows 工作列設定", "Win Taskbar Settings");
+    public static string MultiMonitorTipAllApps(UiLanguage l) => T(l, "提示：目前 Windows 在所有工作列顯示全部圖示。建議開啟工作列設定改為「僅在開啟視窗的工作列顯示」，副螢幕即可清爽常駐充電看板。", "Tip: Windows is mirroring all app icons on secondary taskbars. Open Taskbar Settings to keep secondary taskbars clean for the monitor widget.");
 
     public static string SecGeneral(UiLanguage l) => T(l, "一般選項", "General");
     public static string ToggleShowOverlay(UiLanguage l) => T(l, "顯示工作列即時看板", "Show taskbar real-time widget");
     public static string ToggleHideFullscreen(UiLanguage l) => T(l, "全螢幕應用程式時自動隱藏", "Auto-hide during fullscreen apps");
+    public static string ToggleConfirmPowerOff(UiLanguage l) => T(l, "高負載（≥ 1W）關閉輸出埠前二次確認", "Confirm before cutting power on active ports (≥ 1W)");
+    public static string ToggleCrowdedNotify(UiLanguage l) => T(l, "工作列空間已滿自動避讓時提醒通知", "Notify once when taskbar is full & widget hides");
     public static string ToggleAutoStart(UiLanguage l) => T(l, "Windows 開機自動啟動", "Start automatically with Windows");
     public static string ToggleAutoUpdateCheck(UiLanguage l) => T(l, "啟動時自動檢查 GitHub 新版本", "Check GitHub for updates on startup");
+
+    public static string CrowdedHiddenBalloonTitle(UiLanguage l) => T(l, "工作列空間已滿，看板已自動隱藏", "Taskbar Full — Widget Auto-Hidden");
+    public static string CrowdedHiddenBalloonBody(UiLanguage l, bool suggestMultiMonitor) => suggestMultiMonitor
+        ? T(l, "已避免遮擋工作列程式圖示，系統匣仍即時顯示瓦數。建議調整多螢幕工作列圖示設定以空出副螢幕空間。", "Hidden to avoid overlapping taskbar icons (live wattage remains in tray). Tip: adjust multi-monitor taskbar settings to free secondary displays.")
+        : T(l, "為避免遮擋開始或程式圖示已暫時隱藏看板，系統匣仍顯示即時瓦數；工作列空出空間後將自動恢復。", "Hidden to avoid overlapping Start or app icons (live wattage remains in tray). It will reappear automatically once space opens up.");
+    public static string CrowdedEvacuatedBalloonTitle(UiLanguage l) => T(l, "主工作列已滿，已移至副螢幕", "Primary Taskbar Full — Moved to Secondary");
+    public static string CrowdedEvacuatedBalloonBody(UiLanguage l) => T(l, "為避免遮擋程式圖示，充電看板已自動暫移至空閒的副螢幕工作列。", "Relocated to an open secondary taskbar to avoid overlapping app icons.");
+
+    public static string BtnApplyCredentials(UiLanguage l) => T(l, "套用憑證並重新連線", "Save & Reconnect");
+    public static string AutoSavedBadge(UiLanguage l) => T(l, "✓ 設定已自動儲存", "✓ Auto-saved");
+    public static string BtnClose(UiLanguage l) => T(l, "關閉", "Close");
 
     // Protocols & About Tab
     public static string SecPortProtocols(UiLanguage l) => T(l, "各埠快充協議控制（即時生效）", "Per-Port Fast-Charge Protocols (Instant)");

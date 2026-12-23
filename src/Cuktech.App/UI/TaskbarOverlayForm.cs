@@ -3,13 +3,22 @@ using System.Drawing.Drawing2D;
 using Cuktech.App.Services;
 using Cuktech.Core.Config;
 using Cuktech.Core.Device;
+using Cuktech.Core.Layout;
 
 namespace Cuktech.App.UI;
 
+public enum TaskbarCrowdedStatus
+{
+    Normal = 0,
+    Compacted = 1,
+    EvacuatedToSecondary = 2,
+    HiddenToTray = 3
+}
+
 /// <summary>
 /// Frameless per-pixel alpha Win11 taskbar overlay using native UxTheme DrawThemeTextEx
-/// for razor-sharp ClearType typography, flicker-free Z-order placement above Shell_TrayWnd,
-/// dirty-tracked rendering, and Stopwatch-driven EaseOutCubic width &amp; hover animations.
+/// for razor-sharp ClearType typography, zero-overlap UIA collision avoidance,
+/// 4-tier progressive compaction / multi-monitor evacuation, and EaseOutCubic animations.
 /// </summary>
 public sealed class TaskbarOverlayForm : Form
 {
@@ -42,12 +51,19 @@ public sealed class TaskbarOverlayForm : Form
     private int _currentHeight = 42;
     private TaskbarGeometry _lastGeom;
     private bool _hiddenByFullscreen;
+    private bool _hiddenByCrowding;
+    private TaskbarCrowdedStatus _crowdedStatus = TaskbarCrowdedStatus.Normal;
+    private TaskbarFitTier _currentTier = TaskbarFitTier.Full;
+    private int _resolvedScreenX;
+    private bool _hasResolvedScreenX;
     private bool _isFirstLayout = true;
     private IntPtr _attachedTaskbarHwnd = IntPtr.Zero;
     private Rectangle _lastScreenBounds = Rectangle.Empty;
 
     private bool _isDraggingOffset;
     private float _dragGrabRatio = 0.5f;
+    private readonly ToolTip _hoverTip = new() { InitialDelay = 420, ReshowDelay = 200, AutoPopDelay = 7000 };
+    private string _lastTooltipText = "";
 
     // Persistent UxTheme + GDI HFONT cache (zero per-frame handle churn during animation)
     private IntPtr _sharedTheme;
@@ -60,8 +76,10 @@ public sealed class TaskbarOverlayForm : Form
     public event Action<Rectangle>? LeftClicked;
     public event Action<Point>? RightClicked;
     public event Action<string, int>? PlacementAdjusted;
+    public event Action<TaskbarCrowdedStatus, string>? CrowdedStatusChanged;
 
     public bool IsOnPrimaryMonitor => _lastGeom.IsPrimary;
+    public TaskbarCrowdedStatus CrowdedStatus => _crowdedStatus;
 
     protected override CreateParams CreateParams
     {
@@ -168,6 +186,7 @@ public sealed class TaskbarOverlayForm : Form
             _dragGrabRatio = Math.Clamp((Cursor.Position.X - bounds.Left) / (float)Math.Max(1, bounds.Width), 0.05f, 0.95f);
             Capture = true;
             Cursor = Cursors.SizeAll;
+            PaintLayeredFrame(); // Show glowing drag-mode border immediately
             return;
         }
 
@@ -193,6 +212,13 @@ public sealed class TaskbarOverlayForm : Form
             return;
 
         var geom = targetGeomOpt.Value;
+        float targetScale = Math.Clamp(Math.Max(40, geom.TaskbarRect.Height) / 48.0f, 0.9f, 2.0f);
+        int minUltraW = (int)Math.Round(84 * targetScale);
+
+        // Do not switch onto a monitor whose taskbar has zero free room even for ultra-compact mode
+        if (geom.MaxFreeSlotWidth < minUltraW)
+            return;
+
         bool switchedMonitor = geom.Handle != _attachedTaskbarHwnd ||
                                !string.Equals(_lastGeom.DeviceName, geom.DeviceName, StringComparison.OrdinalIgnoreCase);
 
@@ -204,33 +230,40 @@ public sealed class TaskbarOverlayForm : Form
             if (!Capture)
                 Capture = true;
 
-            // Immediately adapt height & width to target monitor's DPI scaling
-            var layout = ComputeLayout();
+            // Immediately adapt height & width to target monitor's DPI scaling and safe gap
+            var layout = ComputeLayout(_lastGeom);
             _currentHeight = layout.Height;
+            _currentTier = layout.Tier;
             _currentWidth = layout.Width;
             _animStartWidth = layout.Width;
             _targetWidth = layout.Width;
             _widthAnimElapsed = WidthAnimDurationSec;
         }
 
-        int w = Math.Max(80, (int)Math.Round(_currentWidth));
+        int w = Math.Max(78, (int)Math.Round(_currentWidth));
         int grabOffsetX = (int)Math.Round(_dragGrabRatio * w);
         int desiredLeft = cursorPt.X - grabOffsetX;
-        int minLeft = _lastGeom.TaskbarRect.Left + 2;
-        int maxLeft = Math.Max(minLeft, _lastGeom.TaskbarRect.Right - w - 2);
-        int clampedLeft = Math.Clamp(desiredLeft, minLeft, maxLeft);
 
-        int newOffset;
-        if (_manager.Config.AnchorSide == TaskbarAnchorSide.TrayLeft)
+        // Zero-overlap drag snap: clamp strictly inside valid free slots on the target taskbar!
+        int snappedLeft;
+        var snap = TaskbarIntervalSolver.SnapDragToFreeSlot(_lastGeom.FreeSlots, desiredLeft, w);
+        if (snap.Found)
         {
-            int maxOffset = Math.Max(0, _lastGeom.TrayRect.Left - minLeft - w);
-            newOffset = Math.Clamp(_lastGeom.TrayRect.Left - clampedLeft - w, 0, maxOffset);
+            snappedLeft = snap.SnappedLeft;
         }
         else
         {
-            int maxOffset = Math.Max(0, maxLeft - _lastGeom.TaskbarRect.Left);
-            newOffset = Math.Clamp(clampedLeft - _lastGeom.TaskbarRect.Left, 0, maxOffset);
+            int minLeft = _lastGeom.TaskbarRect.Left + 2;
+            int maxLeft = Math.Max(minLeft, _lastGeom.TaskbarRect.Right - w - 2);
+            snappedLeft = Math.Clamp(desiredLeft, minLeft, maxLeft);
         }
+
+        int newOffset = _manager.Config.AnchorSide == TaskbarAnchorSide.TrayLeft
+            ? Math.Max(0, _lastGeom.TrayRect.Left - snappedLeft - w)
+            : Math.Max(0, snappedLeft - _lastGeom.TaskbarRect.Left);
+
+        _resolvedScreenX = snappedLeft;
+        _hasResolvedScreenX = true;
 
         if (switchedMonitor || newOffset != _manager.Config.OffsetX)
         {
@@ -257,6 +290,7 @@ public sealed class TaskbarOverlayForm : Form
         _isDraggingOffset = false;
         Capture = false;
         Cursor = Cursors.Default;
+        PaintLayeredFrame(); // Remove drag-mode border
         PlacementAdjusted?.Invoke(_manager.Config.TargetMonitor, _manager.Config.OffsetX);
     }
 
@@ -282,7 +316,41 @@ public sealed class TaskbarOverlayForm : Form
             }
         }
 
+        UpdateHoverTooltip();
         RenderNow();
+    }
+
+    private void UpdateHoverTooltip()
+    {
+        if (IsDisposed) return;
+        var l = _manager.Config.Language;
+        string tip;
+        if (!_state.Connected)
+        {
+            tip = $"CUKTECH 10 Ultra · {_statusMessage}";
+        }
+        else
+        {
+            var parts = new List<string>(4);
+            foreach (var p in _state.AllPorts)
+            {
+                if (!p.Enabled)
+                    parts.Add($"{p.DisplayName}: OFF");
+                else if (p.IsActive)
+                {
+                    string proto = p.ProtocolName != "NONE" ? $" {p.ProtocolName}" : "";
+                    parts.Add($"{p.DisplayName}: {p.PowerW:0.0}W ({p.VoltageV:0.0}V/{p.CurrentA:0.0}A{proto})");
+                }
+            }
+            string detail = parts.Count > 0 ? string.Join("  ·  ", parts) : AppStrings.PortIdle(l);
+            tip = $"CUKTECH 10 Ultra · {_state.TotalPowerW:0.0}W\n{detail}\n{AppStrings.OverlayHoverHint(l)}";
+        }
+
+        if (!string.Equals(tip, _lastTooltipText, StringComparison.Ordinal))
+        {
+            _lastTooltipText = tip;
+            _hoverTip.SetToolTip(this, tip);
+        }
     }
 
     public void ApplyConfigChanges()
@@ -301,21 +369,78 @@ public sealed class TaskbarOverlayForm : Form
         if (IsDisposed || _isDraggingOffset) return;
 
         bool shouldShow = _manager.Config.ShowTaskbarOverlay;
-        var geom = TaskbarHelper.GetTaskbarGeometry(_manager.Config.TargetMonitor);
+        var preferredGeom = TaskbarHelper.GetTaskbarGeometry(_manager.Config.TargetMonitor);
+        var activeGeom = preferredGeom;
+
+        // 4-Tier Zero-Overlap Responsive Check:
+        // 1. Try preferred monitor (Full -> CompactGrid -> PowerBar -> UltraCompact)
+        // 2. If NoFit on preferred monitor and AutoEvacuateThenHide is enabled, try a free secondary monitor!
+        // 3. If still NoFit everywhere, gracefully hide to system tray (NEVER overlap Start or app icons!).
+        float prefScale = Math.Clamp(Math.Max(40, preferredGeom.TaskbarRect.Height) / 48.0f, 0.9f, 2.0f);
+        int restoreHysteresis = _hiddenByCrowding ? (int)Math.Round(16 * prefScale) : 0;
+        var prefLayout = ComputeLayout(preferredGeom, extraRequiredWidth: restoreHysteresis);
+
+        TaskbarCrowdedStatus nextCrowdedStatus;
+        bool crowdedHidden = false;
+
+        if (prefLayout.CanFit)
+        {
+            nextCrowdedStatus = prefLayout.Tier == TaskbarFitTier.Full
+                ? TaskbarCrowdedStatus.Normal
+                : TaskbarCrowdedStatus.Compacted;
+        }
+        else if (_manager.Config.CrowdedBehavior == TaskbarCrowdedBehavior.AutoEvacuateThenHide)
+        {
+            TaskbarGeometry? freeAlt = null;
+            int bestFreeW = 0;
+            foreach (var cand in TaskbarHelper.GetAllTaskbars())
+            {
+                if (cand.Handle == preferredGeom.Handle || cand.IsAutoHidden)
+                    continue;
+                var altLayout = ComputeLayout(cand, extraRequiredWidth: restoreHysteresis);
+                if (altLayout.CanFit && cand.MaxFreeSlotWidth > bestFreeW)
+                {
+                    bestFreeW = cand.MaxFreeSlotWidth;
+                    freeAlt = cand;
+                }
+            }
+
+            if (freeAlt.HasValue)
+            {
+                activeGeom = freeAlt.Value;
+                nextCrowdedStatus = TaskbarCrowdedStatus.EvacuatedToSecondary;
+            }
+            else
+            {
+                crowdedHidden = true;
+                nextCrowdedStatus = TaskbarCrowdedStatus.HiddenToTray;
+            }
+        }
+        else
+        {
+            crowdedHidden = true;
+            nextCrowdedStatus = TaskbarCrowdedStatus.HiddenToTray;
+        }
+
         bool lightTb = TaskbarHelper.IsLightTaskbar();
-        bool isEmbedded = TryAttachToTaskbar(geom.Handle);
+        bool isEmbedded = TryAttachToTaskbar(activeGeom.Handle);
+        bool fullscreenHidden = !isEmbedded && _manager.Config.HideInFullscreen && TaskbarHelper.IsFullscreenAppActive(activeGeom.DeviceName);
 
-        // When embedded inside Shell_TrayWnd / Shell_SecondaryTrayWnd, Windows natively hides us during fullscreen apps.
-        // Only run manual fullscreen polling if taskbar attachment isn't available.
-        bool fullscreenHidden = !isEmbedded && _manager.Config.HideInFullscreen && TaskbarHelper.IsFullscreenAppActive(geom.DeviceName);
-
-        bool geomChanged = geom != _lastGeom;
+        bool geomChanged = !activeGeom.HasSameLayoutAs(_lastGeom);
         bool themeChanged = lightTb != _osLightTaskbar;
-        _lastGeom = geom;
+        bool crowdedChanged = nextCrowdedStatus != _crowdedStatus;
+        _lastGeom = activeGeom;
         _osLightTaskbar = lightTb;
         _hiddenByFullscreen = fullscreenHidden;
+        _hiddenByCrowding = crowdedHidden;
+        _crowdedStatus = nextCrowdedStatus;
 
-        if (!shouldShow || fullscreenHidden || geom.IsAutoHidden)
+        if (crowdedChanged)
+        {
+            CrowdedStatusChanged?.Invoke(nextCrowdedStatus, activeGeom.DeviceName);
+        }
+
+        if (!shouldShow || fullscreenHidden || crowdedHidden || activeGeom.IsAutoHidden)
         {
             if (Visible) Hide();
             return;
@@ -337,7 +462,7 @@ public sealed class TaskbarOverlayForm : Form
         }
         else
         {
-            TaskbarHelper.EnsureAboveTaskbarOnly(Handle, geom.Handle);
+            TaskbarHelper.EnsureAboveTaskbarOnly(Handle, activeGeom.Handle);
         }
 
         // Check if any port's 2.5s collapse grace timer has expired
@@ -423,46 +548,90 @@ public sealed class TaskbarOverlayForm : Form
         return list;
     }
 
-    private (int Width, int Height, bool UseCompactGrid, List<(PortTelemetry Port, bool IsHolding)> ActivePorts) ComputeLayout()
+    private readonly record struct ResolvedOverlayLayout(
+        bool CanFit,
+        TaskbarFitTier Tier,
+        int Width,
+        int Height,
+        int ScreenX,
+        List<(PortTelemetry Port, bool IsHolding)> ActivePorts
+    );
+
+    private ResolvedOverlayLayout ComputeLayout(TaskbarGeometry geom, int extraRequiredWidth = 0)
     {
-        float scale = GetScale();
-        int h = Math.Max(34, _lastGeom.TaskbarRect.Height - (int)Math.Round(6 * scale));
+        float scale = Math.Clamp(Math.Max(40, geom.TaskbarRect.Height) / 48.0f, 0.9f, 2.0f);
+        int h = Math.Max(34, geom.TaskbarRect.Height - (int)Math.Round(6 * scale));
         var activePorts = GetVisibleActivePortsForModeC();
 
+        int ultraCompactW = (int)Math.Round(84 * scale);
+        var candidates = new List<(TaskbarFitTier Tier, int Width)>(4);
+
         if (!_state.Connected)
-            return ((int)Math.Round(104 * scale), h, false, activePorts);
-
-        switch (_manager.Config.DisplayMode)
         {
-            case TaskbarDisplayMode.PowerBarOnly:
+            candidates.Add((TaskbarFitTier.Full, (int)Math.Round(104 * scale)));
+            candidates.Add((TaskbarFitTier.UltraCompact, ultraCompactW));
+        }
+        else if (activePorts.Count == 0 && _manager.Config.DisplayMode != TaskbarDisplayMode.FourPortGrid)
+        {
+            candidates.Add((TaskbarFitTier.Full, (int)Math.Round(102 * scale)));
+            candidates.Add((TaskbarFitTier.UltraCompact, ultraCompactW));
+        }
+        else
+        {
+            int summaryW = (int)Math.Round(62 * scale);
+            int slotW = (int)Math.Round(84 * scale);
+            int powerBarW = activePorts.Count == 0
+                ? (int)Math.Round(102 * scale)
+                : (int)Math.Round((64 + activePorts.Count * 54) * scale);
+            int compactGridW = summaryW + (int)Math.Round(228 * scale);
+
+            switch (_manager.Config.DisplayMode)
             {
-                int count = activePorts.Count;
-                int w = count == 0
-                    ? (int)Math.Round(102 * scale)
-                    : (int)Math.Round((64 + count * 54) * scale);
-                return (w, h, false, activePorts);
-            }
+                case TaskbarDisplayMode.PowerBarOnly:
+                    candidates.Add((TaskbarFitTier.PowerBar, powerBarW));
+                    if (ultraCompactW < powerBarW)
+                        candidates.Add((TaskbarFitTier.UltraCompact, ultraCompactW));
+                    break;
 
-            case TaskbarDisplayMode.FourPortGrid:
-                return ((int)Math.Round(292 * scale), h, true, activePorts);
+                case TaskbarDisplayMode.FourPortGrid:
+                    candidates.Add((TaskbarFitTier.CompactGrid, (int)Math.Round(292 * scale)));
+                    if (powerBarW < (int)Math.Round(292 * scale))
+                        candidates.Add((TaskbarFitTier.PowerBar, powerBarW));
+                    candidates.Add((TaskbarFitTier.UltraCompact, ultraCompactW));
+                    break;
 
-            case TaskbarDisplayMode.DynamicCompact:
-            default:
-            {
-                if (activePorts.Count == 0)
-                    return ((int)Math.Round(102 * scale), h, false, activePorts);
-
-                int summaryW = (int)Math.Round(62 * scale);
-                int slotW = (int)Math.Round(84 * scale);
-                int desiredStripW = summaryW + activePorts.Count * slotW + (int)Math.Round(2 * scale);
-
-                bool useCompactGrid = activePorts.Count >= 3 && desiredStripW > _lastGeom.AvailableGapWidth;
-                if (useCompactGrid)
-                    return (summaryW + (int)Math.Round(228 * scale), h, true, activePorts);
-
-                return (desiredStripW, h, false, activePorts);
+                case TaskbarDisplayMode.DynamicCompact:
+                default:
+                    int fullStripW = summaryW + activePorts.Count * slotW + (int)Math.Round(2 * scale);
+                    candidates.Add((TaskbarFitTier.Full, fullStripW));
+                    if (activePorts.Count >= 3 && compactGridW < fullStripW)
+                        candidates.Add((TaskbarFitTier.CompactGrid, compactGridW));
+                    if (powerBarW < fullStripW)
+                        candidates.Add((TaskbarFitTier.PowerBar, powerBarW));
+                    candidates.Add((TaskbarFitTier.UltraCompact, ultraCompactW));
+                    break;
             }
         }
+
+        // Apply restore hysteresis if requested (prevents rapid hide/show flicker at exact threshold)
+        var effectiveCandidates = extraRequiredWidth > 0
+            ? candidates.Select(c => (c.Tier, Width: c.Width + extraRequiredWidth)).ToList()
+            : candidates;
+
+        var placement = TaskbarIntervalSolver.ResolvePlacement(
+            geom.FreeSlots ?? [],
+            _manager.Config.AnchorSide,
+            _manager.Config.OffsetX,
+            geom.TrayRect.Left,
+            geom.TaskbarRect.Left,
+            effectiveCandidates);
+
+        if (!placement.CanFit)
+            return new ResolvedOverlayLayout(false, TaskbarFitTier.NoFit, ultraCompactW, h, 0, activePorts);
+
+        int actualWidth = Math.Max(78, placement.Width - extraRequiredWidth);
+        int clampedX = Math.Clamp(placement.ScreenX, placement.Slot.Left, Math.Max(placement.Slot.Left, placement.Slot.Right - actualWidth));
+        return new ResolvedOverlayLayout(true, placement.Tier, actualWidth, h, clampedX, activePorts);
     }
 
     private void StartAnimationLoop()
@@ -526,11 +695,17 @@ public sealed class TaskbarOverlayForm : Form
 
     private void RenderNow()
     {
-        if (IsDisposed || !IsHandleCreated || !Visible || _hiddenByFullscreen)
+        if (IsDisposed || !IsHandleCreated || !Visible || _hiddenByFullscreen || _hiddenByCrowding)
             return;
 
-        var layout = ComputeLayout();
+        var layout = ComputeLayout(_lastGeom);
+        if (!layout.CanFit)
+            return;
+
         _currentHeight = layout.Height;
+        _currentTier = layout.Tier;
+        _resolvedScreenX = layout.ScreenX;
+        _hasResolvedScreenX = true;
 
         if (_isFirstLayout)
         {
@@ -555,19 +730,34 @@ public sealed class TaskbarOverlayForm : Form
     {
         if (IsDisposed || !IsHandleCreated) return;
 
-        var layout = ComputeLayout();
-        int width = Math.Max(80, (int)Math.Round(_currentWidth));
+        var layout = ComputeLayout(_lastGeom);
+        if (!layout.CanFit && !_isDraggingOffset)
+            return;
+
+        int width = Math.Max(78, (int)Math.Round(_currentWidth));
         int height = Math.Max(34, _currentHeight);
         float scale = GetScale();
 
         var tb = _lastGeom.TaskbarRect;
         var tray = _lastGeom.TrayRect;
         int screenY = tb.Top + (tb.Height - height) / 2;
-        int screenX = _manager.Config.AnchorSide == TaskbarAnchorSide.TrayLeft
-            ? tray.Left - _manager.Config.OffsetX - width
-            : tb.Left + _manager.Config.OffsetX;
 
-        screenX = Math.Clamp(screenX, tb.Left + 2, Math.Max(tb.Left + 2, tb.Right - width - 2));
+        int screenX;
+        if (_isDraggingOffset && _hasResolvedScreenX)
+        {
+            screenX = _resolvedScreenX;
+        }
+        else
+        {
+            int desiredX = _manager.Config.AnchorSide == TaskbarAnchorSide.TrayLeft
+                ? tray.Left - _manager.Config.OffsetX - width
+                : tb.Left + _manager.Config.OffsetX;
+            var snap = TaskbarIntervalSolver.SnapDragToFreeSlot(_lastGeom.FreeSlots ?? [], desiredX, width);
+            screenX = snap.Found
+                ? snap.SnappedLeft
+                : Math.Clamp(desiredX, tb.Left + 2, Math.Max(tb.Left + 2, tb.Right - width - 2));
+        }
+
         _lastScreenBounds = new Rectangle(screenX, screenY, width, height);
 
         int drawX = screenX;
@@ -579,25 +769,29 @@ public sealed class TaskbarOverlayForm : Form
             drawY = rel.Y;
         }
 
-        using var canvas = RenderToCanvas(width, height, scale, layout.UseCompactGrid, layout.ActivePorts);
+        using var canvas = RenderToCanvas(width, height, scale, layout.Tier, layout.ActivePorts);
         canvas.CommitToLayeredWindow(Handle, drawX, drawY);
     }
 
-    public Bitmap RenderPreviewOnBackdrop(Color taskbarBackdrop, bool simulatedOsLightTaskbar, int taskbarHeight = 60)
+    public Bitmap RenderPreviewOnBackdrop(Color taskbarBackdrop, bool simulatedOsLightTaskbar, int taskbarHeight = 60, int? simulatedMaxGapWidth = null)
     {
         _osLightTaskbar = simulatedOsLightTaskbar;
+        int gapW = simulatedMaxGapWidth ?? 700;
+        IReadOnlyList<HorizontalInterval> slots = [new HorizontalInterval(2300 - gapW, 2294)];
         _lastGeom = new TaskbarGeometry(
             IntPtr.Zero,
             "",
             true,
             new Rectangle(0, 0, 2560, taskbarHeight),
             new Rectangle(2300, 0, 260, taskbarHeight),
-            700,
+            gapW,
             true,
-            false);
+            false,
+            slots,
+            true);
 
-        var layout = ComputeLayout();
-        using var canvas = RenderToCanvas(layout.Width, layout.Height, GetScale(), layout.UseCompactGrid, layout.ActivePorts);
+        var layout = ComputeLayout(_lastGeom);
+        using var canvas = RenderToCanvas(layout.Width, layout.Height, GetScale(), layout.Tier, layout.ActivePorts);
         return canvas.CompositePreviewOn(taskbarBackdrop);
     }
 
@@ -607,7 +801,7 @@ public sealed class TaskbarOverlayForm : Form
         int width,
         int height,
         float scale,
-        bool useCompactGrid,
+        TaskbarFitTier tier,
         List<(PortTelemetry Port, bool IsHolding)> activePorts)
     {
         EnsureFonts(scale);
@@ -618,7 +812,12 @@ public sealed class TaskbarOverlayForm : Form
 
         Color bgColor;
         Color borderColor;
-        if (oppositeOfOs)
+        if (_isDraggingOffset)
+        {
+            bgColor = light ? Color.FromArgb(236, 240, 249, 255) : Color.FromArgb(236, 22, 34, 52);
+            borderColor = theme.Accent;
+        }
+        else if (oppositeOfOs)
         {
             int bgA = LerpInt(230, 246, _hoverAlpha);
             bgColor = light
@@ -649,14 +848,14 @@ public sealed class TaskbarOverlayForm : Form
 
         var canvas = new CrispLayeredCanvas(width, height, IsHandleCreated ? Handle : IntPtr.Zero, _sharedTheme);
 
-        // Pass 1: Smooth vector pill, dividers, and status dots (clipped neatly to pill during animation)
+        // Pass 1: Smooth vector pill, dividers, micro load bars, and status dots
         canvas.DrawShapes(g =>
         {
             float radius = 7f * scale;
             var pillRect = new RectangleF(0.5f, 0.5f, width - 1.5f, height - 1.5f);
             using var pillPath = FluentGraphics.CreateRoundedRect(pillRect, radius);
             using (var bgBrush = new SolidBrush(bgColor))
-            using (var borderPen = new Pen(borderColor, 1f))
+            using (var borderPen = new Pen(borderColor, _isDraggingOffset ? 1.6f : 1f))
             {
                 g.FillPath(bgBrush, pillPath);
                 g.DrawPath(borderPen, pillPath);
@@ -675,6 +874,16 @@ public sealed class TaskbarOverlayForm : Form
                 float dotSz = 6.5f * scale;
                 using var db = new SolidBrush(dotColor);
                 g.FillEllipse(db, padX, (height - dotSz) / 2f, dotSz, dotSz);
+                return;
+            }
+
+            if (tier == TaskbarFitTier.UltraCompact)
+            {
+                Color totalC = _state.TotalPowerW > 0.05 ? theme.GetPowerColor(_state.TotalPowerW) : theme.Success;
+                float dotSz = 5.5f * scale;
+                using (var db = new SolidBrush(totalC))
+                    g.FillEllipse(db, padX, (topH - dotSz) / 2f + 1f, dotSz, dotSz);
+                DrawMiniPortDots(g, padX + 2f * scale, topH, botH, scale, withLabelGap: false, theme);
                 return;
             }
 
@@ -699,7 +908,7 @@ public sealed class TaskbarOverlayForm : Form
             DrawMiniPortDots(g, padX, topH, botH, scale, withLabelGap: false, theme);
 
             using var divPen = new Pen(dividerColor, 1f);
-            if (_manager.Config.DisplayMode == TaskbarDisplayMode.FourPortGrid || useCompactGrid)
+            if (tier == TaskbarFitTier.CompactGrid)
             {
                 g.DrawLine(divPen, summaryW, 6f * scale, summaryW, height - 6f * scale);
 
@@ -722,24 +931,38 @@ public sealed class TaskbarOverlayForm : Form
                     g.FillRectangle(barBr, cx, cy + 4f * scale, 2f * scale, rowH - 8f * scale);
                 }
             }
-            else if (_manager.Config.DisplayMode == TaskbarDisplayMode.PowerBarOnly)
+            else if (tier == TaskbarFitTier.PowerBar)
             {
                 int step = (int)Math.Round(54 * scale);
                 int x = summaryW;
-                foreach (var _ in activePorts)
+                foreach (var (p, holding) in activePorts)
                 {
                     if (x < width - 4)
                         g.DrawLine(divPen, x, 6f * scale, x, height - 6f * scale);
+                    if (p.PowerW > 0.05)
+                    {
+                        float barMaxW = step - 12f * scale;
+                        float barW = barMaxW * (float)Math.Clamp(p.PowerW / 100.0, 0.14, 1.0);
+                        using var lb = new SolidBrush(Color.FromArgb(180, theme.GetPowerColor(p.PowerW, holding)));
+                        g.FillRectangle(lb, x + 6f * scale, height - 2.5f * scale, barW, 2f * scale);
+                    }
                     x += step;
                 }
             }
             else
             {
                 int x = summaryW;
-                foreach (var _ in activePorts)
+                foreach (var (p, holding) in activePorts)
                 {
                     if (x < width - 4)
                         g.DrawLine(divPen, x, 6f * scale, x, height - 6f * scale);
+                    if (p.PowerW > 0.05)
+                    {
+                        float barMaxW = slotW - 12f * scale;
+                        float barW = barMaxW * (float)Math.Clamp(p.PowerW / 100.0, 0.12, 1.0);
+                        using var lb = new SolidBrush(Color.FromArgb(175, theme.GetPowerColor(p.PowerW, holding)));
+                        g.FillRectangle(lb, x + 6f * scale, height - 2.5f * scale, barW, 2f * scale);
+                    }
                     x += slotW;
                 }
             }
@@ -771,6 +994,15 @@ public sealed class TaskbarOverlayForm : Form
             return canvas;
         }
 
+        if (tier == TaskbarFitTier.UltraCompact)
+        {
+            Color ultraClr = _state.TotalPowerW > 0.05 ? theme.GetPowerColor(_state.TotalPowerW) : primaryText;
+            string ultraWatt = _state.TotalPowerW >= 100 ? $"{_state.TotalPowerW:0}W" : $"{_state.TotalPowerW:0.0}W";
+            int tx = padX + (int)Math.Round(9 * scale);
+            canvas.DrawText(ultraWatt, _hFontMain, new Rectangle(tx, 1, width - tx - 4, topH), ultraClr, LeftFlags);
+            return canvas;
+        }
+
         if ((_manager.Config.DisplayMode == TaskbarDisplayMode.DynamicCompact ||
              _manager.Config.DisplayMode == TaskbarDisplayMode.PowerBarOnly) &&
             activePorts.Count == 0)
@@ -797,7 +1029,7 @@ public sealed class TaskbarOverlayForm : Form
         int sumTextX = padX + (int)Math.Round(8 * scale);
         canvas.DrawText(wattSummary, _hFontMain, new Rectangle(sumTextX, 1, summaryW - sumTextX - 2, topH), totalClr, LeftFlags);
 
-        if (_manager.Config.DisplayMode == TaskbarDisplayMode.FourPortGrid || useCompactGrid)
+        if (tier == TaskbarFitTier.CompactGrid)
         {
             int gridX = summaryW + (int)Math.Round(5 * scale);
             int colW = (width - gridX - (int)Math.Round(4 * scale)) / 2;
@@ -832,7 +1064,7 @@ public sealed class TaskbarOverlayForm : Form
             return canvas;
         }
 
-        if (_manager.Config.DisplayMode == TaskbarDisplayMode.PowerBarOnly)
+        if (tier == TaskbarFitTier.PowerBar)
         {
             int step = (int)Math.Round(54 * scale);
             int x = summaryW;
@@ -914,6 +1146,7 @@ public sealed class TaskbarOverlayForm : Form
         {
             _syncTimer.Dispose();
             _animTimer.Dispose();
+            _hoverTip.Dispose();
             ReleaseFonts();
             if (_attachedTaskbarHwnd != IntPtr.Zero && IsHandleCreated)
             {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using Cuktech.App.Services;
@@ -34,6 +35,7 @@ public sealed class FlyoutDashboardForm : Form
     private readonly FluentCard _heroCard;
     private readonly Label _totalPowerLabel;
     private readonly Label _totalMetaLabel;
+    private readonly FluentProgressBar _loadBar;
     private readonly SparklinePanel _sparkline;
 
     private readonly Dictionary<string, PortCardPanel> _portCards = new(StringComparer.OrdinalIgnoreCase);
@@ -59,6 +61,13 @@ public sealed class FlyoutDashboardForm : Form
     private readonly ToolTip _toolTip = new();
     private string? _activeError;
     private string? _availableUpdateTag;
+    private long _lastDeactivatedTick;
+    private readonly System.Windows.Forms.Timer _openAnimTimer;
+    private long _openAnimStartTicks;
+    private int _openAnimTargetY;
+
+    public bool WasRecentlyAutoHidden(int windowMs = 260)
+        => !Visible && (Environment.TickCount64 - _lastDeactivatedTick) <= windowMs;
 
     protected override CreateParams CreateParams
     {
@@ -96,8 +105,14 @@ public sealed class FlyoutDashboardForm : Form
         Deactivate += (_, _) =>
         {
             if (!_pinned && Visible)
+            {
+                _lastDeactivatedTick = Environment.TickCount64;
                 Hide();
+            }
         };
+
+        _openAnimTimer = new System.Windows.Forms.Timer { Interval = 10 };
+        _openAnimTimer.Tick += (_, _) => StepOpenAnimation();
 
         _root = new TableLayoutPanel
         {
@@ -160,31 +175,31 @@ public sealed class FlyoutDashboardForm : Form
             BackColor = Color.Transparent
         };
 
-        _themeBtn = CreateIconPill("◐");
+        _themeBtn = CreateIconPill(FluentGlyph.ThemeAuto);
         _themeBtn.Click += (_, _) => CycleTheme();
 
-        _refreshBtn = CreateIconPill("↻");
+        _refreshBtn = CreateIconPill(FluentGlyph.Refresh);
         _refreshBtn.Click += async (_, _) => await _manager.RefreshNowAsync();
 
-        _pinBtn = CreateIconPill("📌");
+        _pinBtn = CreateIconPill(FluentGlyph.Pin);
         _pinBtn.Click += (_, _) =>
         {
             _pinned = !_pinned;
             _pinBtn.Selected = _pinned;
         };
 
-        _settingsBtn = CreateIconPill("⚙");
+        _settingsBtn = CreateIconPill(FluentGlyph.Settings);
         _settingsBtn.Click += (_, _) => { Hide(); _openSettings(); };
 
         actionFlow.Controls.AddRange([_themeBtn, _refreshBtn, _pinBtn, _settingsBtn]);
         header.Controls.Add(titleStack, 0, 0);
         header.Controls.Add(actionFlow, 1, 0);
 
-        // ══════════ Row 1: Hero Total Power + Sparkline Card ══════════
+        // ══════════ Row 1: Hero Total Power + 120W Load Bar + Interactive Sparkline ══════════
         _heroCard = new FluentCard
         {
             Dock = DockStyle.Fill,
-            Height = 104,
+            Height = 108,
             CornerRadius = 12,
             Padding = new Padding(14, 10, 12, 10),
             Margin = new Padding(0, 0, 0, 10)
@@ -206,13 +221,14 @@ public sealed class FlyoutDashboardForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Margin = Padding.Empty,
             BackColor = Color.Transparent
         };
         totalStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        totalStack.RowStyles.Add(new RowStyle(SizeType.Percent, 64f));
-        totalStack.RowStyles.Add(new RowStyle(SizeType.Percent, 36f));
+        totalStack.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
+        totalStack.RowStyles.Add(new RowStyle(SizeType.Percent, 26f));
+        totalStack.RowStyles.Add(new RowStyle(SizeType.Percent, 16f));
 
         _totalPowerLabel = new Label
         {
@@ -226,14 +242,21 @@ public sealed class FlyoutDashboardForm : Form
         _totalMetaLabel = new Label
         {
             Text = "待機中 · 0 口輸出",
-            Font = new Font("Segoe UI", 8.4f),
+            Font = new Font("Segoe UI", 8.2f),
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.TopLeft,
+            TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
-            Margin = new Padding(2, 4, 0, 0)
+            Margin = new Padding(2, 1, 0, 0)
+        };
+        _loadBar = new FluentProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Height = 5,
+            Margin = new Padding(2, 5, 10, 2)
         };
         totalStack.Controls.Add(_totalPowerLabel, 0, 0);
         totalStack.Controls.Add(_totalMetaLabel, 0, 1);
+        totalStack.Controls.Add(_loadBar, 0, 2);
 
         _sparkline = new SparklinePanel
         {
@@ -264,7 +287,7 @@ public sealed class FlyoutDashboardForm : Form
         for (int i = 0; i < 4; i++)
         {
             string portKey = portOrder[i];
-            var card = new PortCardPanel(portKey, _toolTip);
+            var card = new PortCardPanel(portKey, _toolTip, () => _manager.Config.ConfirmHighLoadPowerOff);
             card.Margin = new Padding(i % 2 == 0 ? 0 : 5, i < 2 ? 0 : 5, i % 2 == 0 ? 5 : 0, i < 2 ? 5 : 0);
             card.PowerToggled += async (p, newState) => await _manager.SetPortEnabledAsync(p, newState);
             card.TimerSelected += async (p, minutes) => await _manager.SetPortTimerAsync(p, minutes);
@@ -546,14 +569,14 @@ public sealed class FlyoutDashboardForm : Form
         return row;
     }
 
-    private FluentPillButton CreateIconPill(string glyph)
+    private FluentPillButton CreateIconPill(FluentGlyph glyph)
     {
         return new FluentPillButton
         {
-            Text = glyph,
+            Text = "",
+            Glyph = glyph,
             Size = new Size(31, 31),
             CornerRadius = 8,
-            Font = new Font("Segoe UI Symbol", 10f),
             Margin = new Padding(4, 0, 0, 0)
         };
     }
@@ -593,11 +616,11 @@ public sealed class FlyoutDashboardForm : Form
 
         _titleLabel.ForeColor = t.TextPrimary;
 
-        _themeBtn.Text = _manager.Config.ThemeMode switch
+        _themeBtn.Glyph = _manager.Config.ThemeMode switch
         {
-            AppThemeMode.Dark => "🌙",
-            AppThemeMode.Light => "☀",
-            _ => "◐"
+            AppThemeMode.Dark => FluentGlyph.ThemeDark,
+            AppThemeMode.Light => FluentGlyph.ThemeLight,
+            _ => FluentGlyph.ThemeAuto
         };
 
         foreach (var iconBtn in new[] { _themeBtn, _refreshBtn, _pinBtn, _settingsBtn })
@@ -618,7 +641,10 @@ public sealed class FlyoutDashboardForm : Form
         _heroCard.Invalidate();
 
         _totalMetaLabel.ForeColor = t.TextSecondary;
+        _loadBar.TrackColor = t.SurfaceHoverBg;
+        _loadBar.FillColor = t.Accent;
         _sparkline.ApplyTheme(t);
+        FluentMenuRenderer.Apply(_screenTimeoutMenu, t);
 
         foreach (var card in _portCards.Values)
             card.ApplyTheme(t);
@@ -711,17 +737,45 @@ public sealed class FlyoutDashboardForm : Form
         Location = new Point(x, y);
     }
 
+    private void StepOpenAnimation()
+    {
+        const float durationSec = 0.11f;
+        float elapsed = (float)(Stopwatch.GetTimestamp() - _openAnimStartTicks) / Stopwatch.Frequency;
+        float t = Math.Clamp(elapsed / durationSec, 0f, 1f);
+        float inv = 1f - t;
+        float eased = 1f - inv * inv * inv; // EaseOutCubic
+
+        Opacity = Math.Clamp(0.18 + 0.82 * eased, 0.0, 1.0);
+        int dy = (int)Math.Round((1f - eased) * 7f);
+        if (Location.Y != _openAnimTargetY + dy)
+            Location = new Point(Location.X, _openAnimTargetY + dy);
+
+        if (t >= 1f)
+        {
+            Opacity = 1.0;
+            Location = new Point(Location.X, _openAnimTargetY);
+            _openAnimTimer.Stop();
+        }
+    }
+
     public void ShowAnchoredAbove(Rectangle anchorRect)
     {
         if (!IsHandleCreated)
             CreateHandle();
 
+        _openAnimTimer.Stop();
         RefreshThemeAndLanguage();
         PositionAbove(anchorRect);
 
+        Opacity = 0.18;
         Show();
         SyncAutoHeight();
         PositionAbove(anchorRect);
+
+        _openAnimTargetY = Location.Y;
+        Location = new Point(Location.X, _openAnimTargetY + 7);
+        _openAnimStartTicks = Stopwatch.GetTimestamp();
+        _openAnimTimer.Start();
         Activate();
     }
 
@@ -795,10 +849,14 @@ public sealed class FlyoutDashboardForm : Form
             SetTextIfChanged(_statusBadge, badgeText);
             SetForeColorIfChanged(_statusBadge, badgeColor);
 
-            SetTextIfChanged(_totalPowerLabel, $"{_state.TotalPowerW:0.0} W");
-            SetForeColorIfChanged(_totalPowerLabel, _state.TotalPowerW > 0.05
+            Color totalClr = _state.TotalPowerW > 0.05
                 ? _theme.GetPowerColor(_state.TotalPowerW)
-                : _theme.Accent);
+                : _theme.Accent;
+            SetTextIfChanged(_totalPowerLabel, $"{_state.TotalPowerW:0.0} W");
+            SetForeColorIfChanged(_totalPowerLabel, totalClr);
+
+            _loadBar.Value = _state.Connected ? (int)Math.Clamp(Math.Round(_state.TotalPowerW / 120.0 * 100.0), 0, 100) : 0;
+            _loadBar.FillColor = totalClr;
 
             int activeCount = _state.AllPorts.Count(p => p.IsActive);
             string metaText = _state.Connected
@@ -806,12 +864,13 @@ public sealed class FlyoutDashboardForm : Form
                 : AppStrings.WaitingBle(l);
             SetTextIfChanged(_totalMetaLabel, metaText);
 
-            _sparkline.SetSamples(_manager.GetPowerHistory());
+            _sparkline.SetSamples(_manager.GetPowerHistory(), Math.Max(1, _manager.Config.PollIntervalSeconds));
 
+            bool sharedC3A = _state.C3.SharedC3A;
             foreach (var p in _state.AllPorts)
             {
                 if (_portCards.TryGetValue(p.Port, out var card))
-                    card.UpdatePort(p, _state.ProtocolV2, _state.SpecV2Supported, _state.Connected, immediateToggles);
+                    card.UpdatePort(p, _state.ProtocolV2, _state.SpecV2Supported, _state.Connected, sharedC3A, immediateToggles);
             }
 
             foreach (var kv in _sceneButtons)
@@ -859,15 +918,28 @@ public sealed class FlyoutDashboardForm : Form
         }
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _openAnimTimer.Dispose();
+            _toolTip.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
     private sealed class SparklinePanel : Panel
     {
         private double[] _samples = [];
+        private int _sampleStepSeconds = 3;
+        private int _hoverIndex = -1;
         private UiTheme _theme = UiTheme.Create(false);
         private UiLanguage _lang = UiLanguage.TraditionalChinese;
 
         public SparklinePanel()
         {
             DoubleBuffered = true;
+            Cursor = Cursors.Cross;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
@@ -875,6 +947,33 @@ public sealed class FlyoutDashboardForm : Form
         {
             _lang = lang;
             Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_samples.Length >= 2)
+            {
+                float x0 = 6.5f;
+                float span = Math.Max(1f, Width - 13f);
+                float ratio = Math.Clamp((e.X - x0) / span, 0f, 1f);
+                int idx = (int)Math.Round(ratio * (_samples.Length - 1));
+                if (idx != _hoverIndex)
+                {
+                    _hoverIndex = idx;
+                    Invalidate();
+                }
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hoverIndex != -1)
+            {
+                _hoverIndex = -1;
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -889,11 +988,14 @@ public sealed class FlyoutDashboardForm : Form
             Invalidate();
         }
 
-        public void SetSamples(double[] samples)
+        public void SetSamples(double[] samples, int sampleStepSeconds = 3)
         {
+            _sampleStepSeconds = Math.Max(1, sampleStepSeconds);
             if (_samples.Length == samples.Length && _samples.SequenceEqual(samples))
                 return;
             _samples = samples;
+            if (_hoverIndex >= _samples.Length)
+                _hoverIndex = -1;
             Invalidate();
         }
 
@@ -940,18 +1042,43 @@ public sealed class FlyoutDashboardForm : Form
                 using (var linePen = new Pen(_theme.Accent, 2f) { LineJoin = LineJoin.Round })
                     g.DrawLines(linePen, pts);
 
-                // Glowing live tip dot
-                var last = pts[^1];
-                using (var glow = new SolidBrush(Color.FromArgb(70, _theme.Accent)))
-                    g.FillEllipse(glow, last.X - 4.5f, last.Y - 4.5f, 9f, 9f);
-                using (var dot = new SolidBrush(_theme.Accent))
-                    g.FillEllipse(dot, last.X - 2.3f, last.Y - 2.3f, 4.6f, 4.6f);
+                // Interactive hover scrub cursor vs live tip dot
+                if (_hoverIndex >= 0 && _hoverIndex < pts.Length)
+                {
+                    var hp = pts[_hoverIndex];
+                    using (var guidePen = new Pen(Color.FromArgb(120, _theme.Accent), 1f) { DashStyle = DashStyle.Dash })
+                        g.DrawLine(guidePen, hp.X, rect.Top + 4, hp.X, rect.Bottom - 4);
+                    using (var glow = new SolidBrush(Color.FromArgb(85, _theme.Accent)))
+                        g.FillEllipse(glow, hp.X - 5f, hp.Y - 5f, 10f, 10f);
+                    using (var dot = new SolidBrush(_theme.Accent))
+                        g.FillEllipse(dot, hp.X - 2.6f, hp.Y - 2.6f, 5.2f, 5.2f);
+                }
+                else
+                {
+                    var last = pts[^1];
+                    using (var glow = new SolidBrush(Color.FromArgb(70, _theme.Accent)))
+                        g.FillEllipse(glow, last.X - 4.5f, last.Y - 4.5f, 9f, 9f);
+                    using (var dot = new SolidBrush(_theme.Accent))
+                        g.FillEllipse(dot, last.X - 2.3f, last.Y - 2.3f, 4.6f, 4.6f);
+                }
 
                 g.Clip = oldClip;
 
                 using var peakFont = new Font("Consolas", 7.4f);
-                using var peakBrush = new SolidBrush(_theme.TextMuted);
-                g.DrawString($"Peak {peak:0.0}W", peakFont, peakBrush, rect.Left + 7, rect.Top + 4);
+                if (_hoverIndex >= 0 && _hoverIndex < _samples.Length)
+                {
+                    int agoSec = (_samples.Length - 1 - _hoverIndex) * _sampleStepSeconds;
+                    string lbl = agoSec == 0
+                        ? $"Now · {_samples[_hoverIndex]:0.0}W"
+                        : $"-{agoSec}s · {_samples[_hoverIndex]:0.0}W";
+                    using var hiBrush = new SolidBrush(_theme.Accent);
+                    g.DrawString(lbl, peakFont, hiBrush, rect.Left + 7, rect.Top + 4);
+                }
+                else
+                {
+                    using var peakBrush = new SolidBrush(_theme.TextMuted);
+                    g.DrawString($"Peak {peak:0.0}W", peakFont, peakBrush, rect.Left + 7, rect.Top + 4);
+                }
             }
             else
             {
@@ -970,10 +1097,12 @@ public sealed class FlyoutDashboardForm : Form
     {
         private readonly string _portKey;
         private readonly ToolTip _toolTip;
+        private readonly Func<bool> _confirmHighLoadEnabled;
         private PortTelemetry? _lastRenderedPort;
         private ExtendedProtocolSwitches? _lastRenderedProto;
         private bool _lastRenderedConnected;
         private bool _lastSpecV2Supported;
+        private bool _lastSharedC3A;
         private UiTheme _theme = UiTheme.Create(false);
         private UiLanguage _lang = UiLanguage.TraditionalChinese;
 
@@ -981,20 +1110,30 @@ public sealed class FlyoutDashboardForm : Form
         private readonly FluentBadge _protoBadge;
         private readonly FluentToggleSwitch _powerSwitch;
         private readonly Label _powerLabel;
+        private readonly Panel _bottomHost;
+        private readonly TableLayoutPanel _bottomRow;
         private readonly Label _vaLabel;
         private readonly FluentPillButton _protoBtn;
         private readonly ContextMenuStrip _protoMenu;
         private readonly FluentPillButton _timerBtn;
         private readonly ContextMenuStrip _timerMenu;
 
+        // Inline 3.5-second high-load power-off confirmation bar (zero ugly popups!)
+        private readonly TableLayoutPanel _confirmRow;
+        private readonly Label _confirmLabel;
+        private readonly FluentPillButton _confirmCutBtn;
+        private readonly FluentPillButton _confirmCancelBtn;
+        private readonly System.Windows.Forms.Timer _confirmTimeoutTimer;
+
         public event Action<string, bool>? PowerToggled;
         public event Action<string, int>? TimerSelected;
         public event Action<ExtendedProtocolSwitches>? ProtocolsUpdated;
 
-        public PortCardPanel(string portKey, ToolTip toolTip)
+        public PortCardPanel(string portKey, ToolTip toolTip, Func<bool> confirmHighLoadEnabled)
         {
             _portKey = portKey;
             _toolTip = toolTip;
+            _confirmHighLoadEnabled = confirmHighLoadEnabled;
             CornerRadius = 11;
             Dock = DockStyle.Fill;
             Padding = new Padding(12, 9, 10, 9);
@@ -1057,7 +1196,7 @@ public sealed class FlyoutDashboardForm : Form
                 Anchor = AnchorStyles.Right,
                 Margin = new Padding(2, 3, 0, 0)
             };
-            _powerSwitch.ToggledByUser += (_, _) => PowerToggled?.Invoke(_portKey, _powerSwitch.Checked);
+            _powerSwitch.ToggledByUser += OnPowerSwitchUserToggled;
 
             topRow.Controls.Add(leftFlow, 0, 0);
             topRow.Controls.Add(_powerSwitch, 1, 0);
@@ -1072,8 +1211,10 @@ public sealed class FlyoutDashboardForm : Form
                 Margin = Padding.Empty
             };
 
-            // Bottom row: V · A readout | Protocol quick menu | Timer pill button
-            var bottomRow = new TableLayoutPanel
+            // Bottom host swaps smoothly between normal telemetry row and inline high-load confirm bar
+            _bottomHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
+
+            _bottomRow = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 3,
@@ -1081,10 +1222,10 @@ public sealed class FlyoutDashboardForm : Form
                 Margin = Padding.Empty,
                 BackColor = Color.Transparent
             };
-            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 30));
-            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46));
-            bottomRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            _bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            _bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 30));
+            _bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46));
+            _bottomRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
             _vaLabel = new Label
             {
@@ -1099,10 +1240,10 @@ public sealed class FlyoutDashboardForm : Form
             _protoMenu = new ContextMenuStrip();
             _protoBtn = new FluentPillButton
             {
-                Text = "⚡",
+                Text = "",
+                Glyph = FluentGlyph.Bolt,
                 Size = new Size(26, 22),
                 CornerRadius = 6,
-                Font = new Font("Segoe UI Symbol", 8.0f),
                 Margin = new Padding(2, 2, 2, 0)
             };
             _protoBtn.Click += (_, _) => ShowProtocolMenu();
@@ -1112,7 +1253,8 @@ public sealed class FlyoutDashboardForm : Form
 
             _timerBtn = new FluentPillButton
             {
-                Text = "⏱",
+                Text = "",
+                Glyph = FluentGlyph.Timer,
                 Size = new Size(42, 22),
                 CornerRadius = 6,
                 Font = new Font("Segoe UI", 7.8f),
@@ -1120,14 +1262,100 @@ public sealed class FlyoutDashboardForm : Form
             };
             _timerBtn.Click += (_, _) => _timerMenu.Show(_timerBtn, new Point(0, _timerBtn.Height + 2));
 
-            bottomRow.Controls.Add(_vaLabel, 0, 0);
-            bottomRow.Controls.Add(_protoBtn, 1, 0);
-            bottomRow.Controls.Add(_timerBtn, 2, 0);
+            _bottomRow.Controls.Add(_vaLabel, 0, 0);
+            _bottomRow.Controls.Add(_protoBtn, 1, 0);
+            _bottomRow.Controls.Add(_timerBtn, 2, 0);
+
+            // Inline High-Load Power-Off Confirmation Row
+            _confirmRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = Padding.Empty,
+                BackColor = Color.Transparent,
+                Visible = false
+            };
+            _confirmRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            _confirmRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42));
+            _confirmRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
+
+            _confirmLabel = new Label
+            {
+                Font = new Font("Segoe UI Semibold", 7.8f, FontStyle.Bold),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                Margin = Padding.Empty
+            };
+            _confirmCutBtn = new FluentPillButton
+            {
+                Size = new Size(38, 22),
+                CornerRadius = 6,
+                Selected = true,
+                Font = new Font("Segoe UI Semibold", 7.6f, FontStyle.Bold),
+                Margin = new Padding(2, 2, 2, 0)
+            };
+            _confirmCutBtn.Click += (_, _) =>
+            {
+                DismissInlineConfirm();
+                _powerSwitch.Checked = false;
+                PowerToggled?.Invoke(_portKey, false);
+            };
+            _confirmCancelBtn = new FluentPillButton
+            {
+                Size = new Size(40, 22),
+                CornerRadius = 6,
+                Font = new Font("Segoe UI", 7.6f),
+                Margin = new Padding(2, 2, 0, 0)
+            };
+            _confirmCancelBtn.Click += (_, _) => DismissInlineConfirm();
+
+            _confirmRow.Controls.Add(_confirmLabel, 0, 0);
+            _confirmRow.Controls.Add(_confirmCutBtn, 1, 0);
+            _confirmRow.Controls.Add(_confirmCancelBtn, 2, 0);
+
+            _confirmTimeoutTimer = new System.Windows.Forms.Timer { Interval = 4000 };
+            _confirmTimeoutTimer.Tick += (_, _) => DismissInlineConfirm();
+
+            _bottomHost.Controls.Add(_bottomRow);
+            _bottomHost.Controls.Add(_confirmRow);
 
             grid.Controls.Add(topRow, 0, 0);
             grid.Controls.Add(_powerLabel, 0, 1);
-            grid.Controls.Add(bottomRow, 0, 2);
+            grid.Controls.Add(_bottomHost, 0, 2);
             Controls.Add(grid);
+        }
+
+        private void OnPowerSwitchUserToggled(object? sender, EventArgs e)
+        {
+            bool targetOn = _powerSwitch.Checked;
+            if (!targetOn && _confirmHighLoadEnabled() && (_lastRenderedPort?.PowerW ?? 0.0) >= 1.0)
+            {
+                // Revert visual toggle and ask inline inside the card (zero popup interruption!)
+                _powerSwitch.Checked = true;
+                _confirmLabel.Text = AppStrings.ConfirmPowerOffPrompt(_lang, _nameLabel.Text, _lastRenderedPort!.PowerW);
+                _confirmCutBtn.Text = AppStrings.BtnConfirmCut(_lang);
+                _confirmCancelBtn.Text = AppStrings.BtnKeepOn(_lang);
+                _bottomRow.Visible = false;
+                _confirmRow.Visible = true;
+                _confirmTimeoutTimer.Stop();
+                _confirmTimeoutTimer.Start();
+                return;
+            }
+
+            DismissInlineConfirm();
+            PowerToggled?.Invoke(_portKey, targetOn);
+        }
+
+        private void DismissInlineConfirm()
+        {
+            _confirmTimeoutTimer.Stop();
+            if (_confirmRow.Visible)
+            {
+                _confirmRow.Visible = false;
+                _bottomRow.Visible = true;
+            }
         }
 
         private void ShowProtocolMenu()
@@ -1139,6 +1367,7 @@ public sealed class FlyoutDashboardForm : Form
             {
                 var un = new ToolStripMenuItem(AppStrings.ProtoUnsupportedFw(_lang)) { Enabled = false };
                 _protoMenu.Items.Add(un);
+                FluentMenuRenderer.Apply(_protoMenu, _theme);
                 _protoMenu.Show(_protoBtn, new Point(0, _protoBtn.Height + 2));
                 return;
             }
@@ -1174,6 +1403,7 @@ public sealed class FlyoutDashboardForm : Form
 
             _protoMenu.Items.Add(new ToolStripSeparator());
             _protoMenu.Items.Add(new ToolStripMenuItem(AppStrings.ProtoMenuHint(_lang)) { Enabled = false });
+            FluentMenuRenderer.Apply(_protoMenu, _theme);
             _protoMenu.Show(_protoBtn, new Point(0, _protoBtn.Height + 2));
         }
 
@@ -1206,6 +1436,7 @@ public sealed class FlyoutDashboardForm : Form
                 item.Click += (_, _) => TimerSelected?.Invoke(_portKey, mins);
                 _timerMenu.Items.Add(item);
             }
+            FluentMenuRenderer.Apply(_timerMenu, _theme);
         }
 
         public void ApplyTheme(UiTheme t)
@@ -1215,27 +1446,34 @@ public sealed class FlyoutDashboardForm : Form
             FillColor = t.SurfaceBg;
             _nameLabel.ForeColor = t.TextPrimary;
             _vaLabel.ForeColor = t.TextSecondary;
+            _confirmLabel.ForeColor = t.Danger;
 
             _powerSwitch.OnColor = t.Success;
             _powerSwitch.OffColor = t.ToggleOffTrack;
             _powerSwitch.ThumbColor = t.ToggleThumb;
 
-            foreach (var btn in new[] { _protoBtn, _timerBtn })
+            foreach (var btn in new[] { _protoBtn, _timerBtn, _confirmCancelBtn })
             {
                 btn.NormalBg = t.SurfaceAltBg;
                 btn.HoverBg = t.SurfaceHoverBg;
                 btn.BorderColor = t.BorderSubtle;
                 btn.NormalForeColor = t.TextSecondary;
             }
+            _confirmCutBtn.SelectedBg = Color.FromArgb(220, 38, 38);
+            _confirmCutBtn.SelectedForeColor = Color.White;
+
+            FluentMenuRenderer.Apply(_protoMenu, t);
+            FluentMenuRenderer.Apply(_timerMenu, t);
             Invalidate(true);
         }
 
-        public void UpdatePort(PortTelemetry port, ExtendedProtocolSwitches protoV2, bool specV2Supported, bool connected, bool immediateToggle = false)
+        public void UpdatePort(PortTelemetry port, ExtendedProtocolSwitches protoV2, bool specV2Supported, bool connected, bool sharedC3A, bool immediateToggle = false)
         {
             if (!immediateToggle &&
                 _lastRenderedPort == port &&
                 _lastRenderedProto == protoV2 &&
                 _lastSpecV2Supported == specV2Supported &&
+                _lastSharedC3A == sharedC3A &&
                 _lastRenderedConnected == connected)
             {
                 return;
@@ -1244,7 +1482,11 @@ public sealed class FlyoutDashboardForm : Form
             _lastRenderedPort = port;
             _lastRenderedProto = protoV2;
             _lastSpecV2Supported = specV2Supported;
+            _lastSharedC3A = sharedC3A;
             _lastRenderedConnected = connected;
+
+            if (!connected || !port.Enabled)
+                DismissInlineConfirm();
 
             _powerSwitch.Enabled = connected;
             if (immediateToggle)
@@ -1258,6 +1500,8 @@ public sealed class FlyoutDashboardForm : Form
             Color? nextStripe;
             Color nextPowerColor;
 
+            bool showShared = sharedC3A && (_portKey == "c3" || _portKey == "a") && port.Enabled && port.IsActive;
+
             if (!port.Enabled)
             {
                 _protoBadge.SetBadge(AppStrings.PortOff(_lang), _theme.Danger, _theme.DangerSoftBg);
@@ -1265,13 +1509,13 @@ public sealed class FlyoutDashboardForm : Form
                 nextStripe = _theme.Danger;
                 nextPowerColor = _theme.TextMuted;
             }
-            else if (port.SharedC3A)
+            else if (showShared)
             {
-                _protoBadge.SetBadge("C3+A 5V", _theme.Warning, _theme.WarningSoftBg);
-                Color acc = _theme.GetPowerColor(port.PowerW);
+                _protoBadge.SetBadge(AppStrings.SharedC3AHint(_lang), _theme.Warning, _theme.WarningSoftBg);
+                Color acc = _theme.Warning;
                 nextBorder = Color.FromArgb(120, acc);
                 nextStripe = acc;
-                nextPowerColor = acc;
+                nextPowerColor = port.PowerW > 0.05 ? _theme.GetPowerColor(port.PowerW) : _theme.TextSecondary;
             }
             else if (port.IsActive)
             {
@@ -1315,7 +1559,8 @@ public sealed class FlyoutDashboardForm : Form
             }
             else
             {
-                SetTextIfChanged(_timerBtn, "⏱");
+                SetTextIfChanged(_timerBtn, "");
+                _timerBtn.Glyph = FluentGlyph.Timer;
                 _timerBtn.NormalForeColor = _theme.TextMuted;
                 _timerBtn.BorderColor = _theme.BorderSubtle;
             }
@@ -1328,6 +1573,17 @@ public sealed class FlyoutDashboardForm : Form
             _timerBtn.Invalidate();
             if (cardFrameChanged)
                 Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _confirmTimeoutTimer.Dispose();
+                _protoMenu.Dispose();
+                _timerMenu.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }

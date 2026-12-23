@@ -1,9 +1,16 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using Cuktech.Core.Layout;
 using Microsoft.Win32;
 
 namespace Cuktech.App.UI;
+
+public readonly record struct WindowsTaskbarSettings(
+    bool IsCentered,
+    bool MultiMonitorTaskbarEnabled,
+    int MultiMonitorAppMode // 0 = All taskbars show all apps, 1 = Main + where window is open, 2 = Where window is open only
+);
 
 public readonly record struct TaskbarGeometry(
     IntPtr Handle,
@@ -13,8 +20,47 @@ public readonly record struct TaskbarGeometry(
     Rectangle TrayRect,
     int AvailableGapWidth,
     bool IsHorizontalBottom,
-    bool IsAutoHidden
-);
+    bool IsAutoHidden,
+    IReadOnlyList<HorizontalInterval> FreeSlots,
+    bool HasExactUiaBounds
+)
+{
+    public int MaxFreeSlotWidth
+    {
+        get
+        {
+            if (FreeSlots is null || FreeSlots.Count == 0) return AvailableGapWidth;
+            int max = 0;
+            foreach (var s in FreeSlots)
+                if (s.Width > max) max = s.Width;
+            return max;
+        }
+    }
+
+    public bool HasSameLayoutAs(TaskbarGeometry other)
+    {
+        if (Handle != other.Handle ||
+            !string.Equals(DeviceName, other.DeviceName, StringComparison.OrdinalIgnoreCase) ||
+            IsPrimary != other.IsPrimary ||
+            TaskbarRect != other.TaskbarRect ||
+            TrayRect != other.TrayRect ||
+            IsHorizontalBottom != other.IsHorizontalBottom ||
+            IsAutoHidden != other.IsAutoHidden ||
+            HasExactUiaBounds != other.HasExactUiaBounds)
+        {
+            return false;
+        }
+
+        var a = FreeSlots ?? [];
+        var b = other.FreeSlots ?? [];
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
+}
 
 public static class TaskbarHelper
 {
@@ -207,6 +253,50 @@ public static class TaskbarHelper
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns);
 
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hWnd, string? pszSubAppName, string? pszSubIdList);
+
+    public static void ApplyDarkExplorerTheme(IntPtr hwnd, bool darkMode)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            SetWindowTheme(hwnd, darkMode ? "DarkMode_Explorer" : "Explorer", null);
+        }
+        catch { }
+    }
+
+    public static WindowsTaskbarSettings GetWindowsTaskbarSettings()
+    {
+        bool centered = true;
+        bool mmEnabled = true;
+        int mmMode = 0;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+            if (key is not null)
+            {
+                if (key.GetValue("TaskbarAl") is int al)
+                    centered = al != 0;
+                if (key.GetValue("MMTaskbarEnabled") is int mme)
+                    mmEnabled = mme != 0;
+                if (key.GetValue("MMTaskbarMode") is int mmm)
+                    mmMode = mmm;
+            }
+        }
+        catch { }
+        return new WindowsTaskbarSettings(centered, mmEnabled, mmMode);
+    }
+
+    public static void OpenWindowsTaskbarSettings()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:taskbar") { UseShellExecute = true });
+        }
+        catch { }
+    }
+
     public static IntPtr GetTaskbarHandle() => FindWindow("Shell_TrayWnd", null);
 
     public static IReadOnlyList<TaskbarGeometry> GetAllTaskbars()
@@ -243,6 +333,15 @@ public static class TaskbarHelper
             int p = b.IsPrimary.CompareTo(a.IsPrimary);
             return p != 0 ? p : a.TaskbarRect.Left.CompareTo(b.TaskbarRect.Left);
         });
+
+        // Kick off throttled multi-monitor background UIA refresh so secondary taskbars stay fresh too
+        if (results.Count > 0)
+        {
+            var targets = new (IntPtr Handle, Rectangle Rect)[results.Count];
+            for (int i = 0; i < results.Count; i++)
+                targets[i] = (results[i].Handle, results[i].TaskbarRect);
+            TaskbarUiaScanner.RefreshAllInBackground(targets);
+        }
 
         return results;
     }
@@ -297,8 +396,44 @@ public static class TaskbarHelper
             }
         }
 
-        int approxIconRightEdge = taskbarRect.Left + (int)(taskbarRect.Width * 0.62);
-        int gap = Math.Max(220, trayRect.Left - approxIconRightEdge);
+        // Exact UI Automation occupied bounds (Start, Search, Widgets, App icons, System Tray)
+        var (uiaOccupied, hasExact) = TaskbarUiaScanner.GetOccupiedIntervals(taskbarHwnd, taskbarRect);
+        int safetyPad = (int)Math.Round(6 * scale);
+
+        var occupied = new List<HorizontalInterval>(uiaOccupied.Count + 2);
+        if (hasExact)
+        {
+            occupied.AddRange(uiaOccupied);
+        }
+        else
+        {
+            // Conservative fallback before first UIA scan completes so Start button is never overlapped
+            var tbSettings = GetWindowsTaskbarSettings();
+            if (!tbSettings.IsCentered)
+            {
+                int leftReserve = (int)Math.Round(240 * scale);
+                occupied.Add(new HorizontalInterval(taskbarRect.Left, Math.Min(taskbarRect.Right, taskbarRect.Left + leftReserve)));
+            }
+            else
+            {
+                int centerHalf = (int)Math.Round(220 * scale);
+                int mid = taskbarRect.Left + taskbarRect.Width / 2;
+                occupied.Add(new HorizontalInterval(Math.Max(taskbarRect.Left, mid - centerHalf), Math.Min(taskbarRect.Right, mid + centerHalf)));
+            }
+        }
+
+        // Always keep tray/clock reserved as an occupied floor
+        if (trayRect.Width > 0)
+            occupied.Add(new HorizontalInterval(trayRect.Left, taskbarRect.Right));
+
+        var freeSlots = TaskbarIntervalSolver.ComputeFreeSlots(
+            taskbarRect.Left,
+            taskbarRect.Right,
+            occupied,
+            safetyPaddingPx: safetyPad,
+            edgeInsetPx: (int)Math.Round(4 * scale));
+
+        int maxGap = TaskbarIntervalSolver.GetWidestSlot(freeSlots).Width;
 
         return new TaskbarGeometry(
             taskbarHwnd,
@@ -306,9 +441,11 @@ public static class TaskbarHelper
             isPrimary,
             taskbarRect,
             trayRect,
-            gap,
+            maxGap,
             isHorizontalBottom,
-            isAutoHidden);
+            isAutoHidden,
+            freeSlots,
+            hasExact);
     }
 
     public static TaskbarGeometry? FindTaskbarForPoint(Point screenPoint)
@@ -541,7 +678,8 @@ public static class TaskbarHelper
         int fallbackH = 48;
         var fallbackTb = new Rectangle(screenBounds.Left, screenBounds.Bottom - fallbackH, screenBounds.Width, fallbackH);
         var fallbackTr = new Rectangle(screenBounds.Right - 220, fallbackTb.Top, 220, fallbackH);
-        return new TaskbarGeometry(IntPtr.Zero, screen.DeviceName, true, fallbackTb, fallbackTr, 400, true, false);
+        IReadOnlyList<HorizontalInterval> fallbackSlots = [new HorizontalInterval(fallbackTb.Left + 260, fallbackTr.Left - 6)];
+        return new TaskbarGeometry(IntPtr.Zero, screen.DeviceName, true, fallbackTb, fallbackTr, fallbackSlots[0].Width, true, false, fallbackSlots, false);
     }
 
     private static bool IsWindowsShellWindow(IntPtr hwnd)

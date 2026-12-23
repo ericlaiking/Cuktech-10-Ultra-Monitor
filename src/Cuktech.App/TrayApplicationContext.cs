@@ -22,10 +22,13 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly FlyoutDashboardForm _flyout;
     private SettingsForm? _settingsForm;
     private ReleaseUpdateInfo? _availableUpdate;
+    private bool _crowdedNoticeShown;
+    private int _balloonActionTab = 2;
 
     private readonly ToolStripMenuItem _openDashItem;
     private readonly ToolStripMenuItem _settingsItem;
     private readonly ToolStripMenuItem _updateMenuItem;
+    private readonly ToolStripMenuItem _monitorMenu;
     private readonly ToolStripMenuItem _modeMenu;
     private readonly ToolStripMenuItem _modeCItem;
     private readonly ToolStripMenuItem _modeBItem;
@@ -91,14 +94,17 @@ public sealed class TrayApplicationContext : ApplicationContext
         _openDashItem = new ToolStripMenuItem("", null, (_, _) => ToggleFlyoutFromTray());
         _settingsItem = new ToolStripMenuItem("", null, (_, _) => OpenSettings(0));
         _updateMenuItem = new ToolStripMenuItem("", null, (_, _) => OpenSettings(2)) { Visible = false };
+        _monitorMenu = new ToolStripMenuItem("");
         _reconnectItem = new ToolStripMenuItem("", null, (_, _) => _manager.ReconnectNow());
         _exitItem = new ToolStripMenuItem("", null, (_, _) => ExitApp());
 
         _contextMenu = new ContextMenuStrip();
+        _contextMenu.Opening += (_, _) => RebuildMonitorSubmenu();
         _contextMenu.Items.Add(_openDashItem);
         _contextMenu.Items.Add(_settingsItem);
         _contextMenu.Items.Add(_updateMenuItem);
         _contextMenu.Items.Add(new ToolStripSeparator());
+        _contextMenu.Items.Add(_monitorMenu);
         _contextMenu.Items.Add(_modeMenu);
         _contextMenu.Items.Add(_themeMenu);
         _contextMenu.Items.Add(_langMenu);
@@ -118,11 +124,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (e.Button == MouseButtons.Left)
                 ToggleFlyoutFromTray();
         };
-        _trayIcon.BalloonTipClicked += (_, _) =>
-        {
-            if (_availableUpdate?.IsUpdateAvailable == true)
-                OpenSettings(2);
-        };
+        _trayIcon.BalloonTipClicked += (_, _) => OpenSettings(_balloonActionTab);
 
         _overlay.LeftClicked += OnOverlayLeftClicked;
         _overlay.RightClicked += pt => _contextMenu.Show(pt);
@@ -132,6 +134,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _manager.Config.OffsetX = newOffset;
             ConfigStore.Save(_manager.Config);
         };
+        _overlay.CrowdedStatusChanged += OnOverlayCrowdedStatusChanged;
 
         _manager.StateUpdated += OnStateOrStatusUpdated;
         _manager.StatusChanged += (_, _) => OnStateOrStatusUpdated(_manager.LatestState);
@@ -180,6 +183,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                     ApplyMenuLocalizationAndChecks();
 
                     var l = _manager.Config.Language;
+                    _balloonActionTab = 2;
                     _trayIcon.ShowBalloonTip(
                         5000,
                         AppStrings.UpdateBalloonTitle(l, info.TagName),
@@ -225,17 +229,87 @@ public sealed class TrayApplicationContext : ApplicationContext
         UpdateTrayIcon(_manager.LatestState, _manager.Phase);
     }
 
+    private void OnOverlayCrowdedStatusChanged(TaskbarCrowdedStatus status, string activeDevice)
+    {
+        if (!_manager.Config.ShowCrowdedNotification || _crowdedNoticeShown)
+            return;
+        if (TaskbarHelper.IsFullscreenAppActive(activeDevice))
+            return;
+
+        var l = _manager.Config.Language;
+        if (status == TaskbarCrowdedStatus.HiddenToTray)
+        {
+            _crowdedNoticeShown = true;
+            _balloonActionTab = 1;
+            bool suggestMm = Screen.AllScreens.Length > 1 && TaskbarHelper.GetWindowsTaskbarSettings().MultiMonitorAppMode == 0;
+            _trayIcon.ShowBalloonTip(
+                6000,
+                AppStrings.CrowdedHiddenBalloonTitle(l),
+                AppStrings.CrowdedHiddenBalloonBody(l, suggestMm),
+                ToolTipIcon.Info);
+        }
+        else if (status == TaskbarCrowdedStatus.EvacuatedToSecondary)
+        {
+            _crowdedNoticeShown = true;
+            _balloonActionTab = 1;
+            _trayIcon.ShowBalloonTip(
+                4500,
+                AppStrings.CrowdedEvacuatedBalloonTitle(l),
+                AppStrings.CrowdedEvacuatedBalloonBody(l),
+                ToolTipIcon.Info);
+        }
+    }
+
+    private void RebuildMonitorSubmenu()
+    {
+        var l = _manager.Config.Language;
+        var taskbars = TaskbarHelper.GetAllTaskbars();
+        _monitorMenu.DropDownItems.Clear();
+
+        if (taskbars.Count <= 1)
+        {
+            _monitorMenu.Visible = false;
+            return;
+        }
+
+        _monitorMenu.Visible = true;
+        string saved = _manager.Config.TargetMonitor;
+        for (int i = 0; i < taskbars.Count; i++)
+        {
+            var tb = taskbars[i];
+            string label = tb.IsPrimary
+                ? AppStrings.MonitorPrimaryLabel(l, i + 1)
+                : AppStrings.MonitorSecondaryLabel(l, i + 1);
+            bool isSelected = string.IsNullOrWhiteSpace(saved)
+                ? tb.IsPrimary
+                : string.Equals(saved, tb.DeviceName, StringComparison.OrdinalIgnoreCase);
+
+            var mi = new ToolStripMenuItem(label) { Checked = isSelected };
+            string targetDev = tb.IsPrimary ? "" : tb.DeviceName;
+            mi.Click += (_, _) =>
+            {
+                _manager.Config.TargetMonitor = targetDev;
+                _manager.Config.OffsetX = 6;
+                ConfigStore.Save(_manager.Config);
+                _overlay.ApplyConfigChanges();
+            };
+            _monitorMenu.DropDownItems.Add(mi);
+        }
+
+        FluentMenuRenderer.Apply(_contextMenu, UiTheme.Create(_manager.Config, forTaskbar: false));
+    }
+
     private void OnOverlayLeftClicked(Rectangle overlayBounds)
     {
         if (_manager.Phase == ConnectionPhase.NotConfigured)
         {
-            OpenSettings();
+            OpenSettings(0);
             return;
         }
 
         if (_flyout.Visible)
             _flyout.Hide();
-        else
+        else if (!_flyout.WasRecentlyAutoHidden())
             _flyout.ShowAnchoredAbove(overlayBounds);
     }
 
@@ -246,6 +320,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _flyout.Hide();
             return;
         }
+        if (_flyout.WasRecentlyAutoHidden())
+            return;
 
         // If the overlay is visible on the primary monitor, anchor above it;
         // if it's hidden or parked on a secondary monitor, anchor near the primary tray icon that was clicked.
@@ -282,7 +358,13 @@ public sealed class TrayApplicationContext : ApplicationContext
                     prevPoll != updatedCfg.PollIntervalSeconds;
 
                 if (connectionChanged)
+                {
+                    prevMac = updatedCfg.Mac;
+                    prevBle = updatedCfg.BleAddress;
+                    prevTok = updatedCfg.Token;
+                    prevPoll = updatedCfg.PollIntervalSeconds;
                     _manager.UpdateConfig(updatedCfg, save: true);
+                }
                 else
                 {
                     ConfigStore.Save(updatedCfg);
@@ -313,6 +395,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             _updateMenuItem.Visible = false;
         }
+        _monitorMenu.Text = AppStrings.MenuMonitor(l);
         _modeMenu.Text = AppStrings.MenuDisplayMode(l);
         _modeCItem.Text = AppStrings.MenuModeC(l);
         _modeBItem.Text = AppStrings.MenuModeB(l);
@@ -338,6 +421,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _langEnItem.Checked = _manager.Config.Language == UiLanguage.English;
 
         _overlayToggleItem.Checked = _manager.Config.ShowTaskbarOverlay;
+        FluentMenuRenderer.Apply(_contextMenu, UiTheme.Create(_manager.Config, forTaskbar: false));
     }
 
     private void OnStateOrStatusUpdated(ChargerStateSnapshot snap)
