@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using Cuktech.App.Services;
@@ -62,23 +61,9 @@ public sealed class FlyoutDashboardForm : Form
     private string? _activeError;
     private string? _availableUpdateTag;
     private long _lastDeactivatedTick;
-    private readonly System.Windows.Forms.Timer _openAnimTimer;
-    private long _openAnimStartTicks;
-    private int _openAnimTargetY;
 
     public bool WasRecentlyAutoHidden(int windowMs = 260)
         => !Visible && (Environment.TickCount64 - _lastDeactivatedTick) <= windowMs;
-
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            // WS_EX_COMPOSITED double-buffers the entire window tree atomically -> zero text flicker
-            cp.ExStyle |= 0x02000000;
-            return cp;
-        }
-    }
 
     public FlyoutDashboardForm(
         ChargerConnectionManager manager,
@@ -100,6 +85,7 @@ public sealed class FlyoutDashboardForm : Form
         StartPosition = FormStartPosition.Manual;
         Font = new Font("Segoe UI", 9f);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         Padding = new Padding(14);
 
         Deactivate += (_, _) =>
@@ -110,9 +96,6 @@ public sealed class FlyoutDashboardForm : Form
                 Hide();
             }
         };
-
-        _openAnimTimer = new System.Windows.Forms.Timer { Interval = 10 };
-        _openAnimTimer.Tick += (_, _) => StepOpenAnimation();
 
         _root = new TableLayoutPanel
         {
@@ -718,6 +701,12 @@ public sealed class FlyoutDashboardForm : Form
         }
     }
 
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        using var bg = new SolidBrush(BackColor);
+        e.Graphics.FillRectangle(bg, ClientRectangle);
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -737,45 +726,29 @@ public sealed class FlyoutDashboardForm : Form
         Location = new Point(x, y);
     }
 
-    private void StepOpenAnimation()
-    {
-        const float durationSec = 0.11f;
-        float elapsed = (float)(Stopwatch.GetTimestamp() - _openAnimStartTicks) / Stopwatch.Frequency;
-        float t = Math.Clamp(elapsed / durationSec, 0f, 1f);
-        float inv = 1f - t;
-        float eased = 1f - inv * inv * inv; // EaseOutCubic
-
-        Opacity = Math.Clamp(0.18 + 0.82 * eased, 0.0, 1.0);
-        int dy = (int)Math.Round((1f - eased) * 7f);
-        if (Location.Y != _openAnimTargetY + dy)
-            Location = new Point(Location.X, _openAnimTargetY + dy);
-
-        if (t >= 1f)
-        {
-            Opacity = 1.0;
-            Location = new Point(Location.X, _openAnimTargetY);
-            _openAnimTimer.Stop();
-        }
-    }
-
     public void ShowAnchoredAbove(Rectangle anchorRect)
     {
         if (!IsHandleCreated)
             CreateHandle();
 
-        _openAnimTimer.Stop();
-        RefreshThemeAndLanguage();
-        PositionAbove(anchorRect);
+        SuspendLayout();
+        try
+        {
+            RefreshThemeAndLanguage();
+            ApplyStateToUi(immediateToggles: true);
+            SyncAutoHeight();
+            PositionAbove(anchorRect);
+        }
+        finally
+        {
+            ResumeLayout(performLayout: true);
+        }
 
-        Opacity = 0.18;
         Show();
         SyncAutoHeight();
         PositionAbove(anchorRect);
-
-        _openAnimTargetY = Location.Y;
-        Location = new Point(Location.X, _openAnimTargetY + 7);
-        _openAnimStartTicks = Stopwatch.GetTimestamp();
-        _openAnimTimer.Start();
+        Invalidate(true);
+        Update();
         Activate();
     }
 
@@ -922,7 +895,6 @@ public sealed class FlyoutDashboardForm : Form
     {
         if (disposing)
         {
-            _openAnimTimer.Dispose();
             _toolTip.Dispose();
         }
         base.Dispose(disposing);

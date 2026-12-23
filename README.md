@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.3.0-0284C7?style=flat-square" alt="Version v1.3.0" />
+  <img src="https://img.shields.io/badge/Version-v1.3.1-0284C7?style=flat-square" alt="Version v1.3.1" />
   <img src="https://img.shields.io/badge/Platform-Windows%2011%20(x64)-0284C7?style=flat-square" alt="Windows 11" />
   <img src="https://img.shields.io/badge/.NET-10.0%20WinRT%20BLE-512BD4?style=flat-square" alt=".NET 10" />
   <img src="https://img.shields.io/badge/Language-繁體中文%20%7C%20English-10B981?style=flat-square" alt="Bilingual" />
